@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>playlistarr</Name>
+  <Repository>ghcr.io/va3-tor-byt/playlistarr:latest</Repository>
+  <Registry>https://github.com/va3-tor-byt/playlistarr/pkgs/container/playlistarr</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/va3-tor-byt/playlistarr/issues</Support>
+  <Project>https://github.com/va3-tor-byt/playlistarr</Project>
+  <Overview>Playlistarr builds rule-based Plex playlists and collections, such as every Christmas episode and movie in your library. Preview matches, exclude or hand-pick items, add holiday presets with seasonal auto-removal, make playlists for each Plex user, and get Discord / Home Assistant alerts, all from a web UI.</Overview>
+  <Category>MediaServer:Video Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8585]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/va3-tor-byt/playlistarr/main/unraid/playlistarr.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/va3-tor-byt/playlistarr/main/assets/playlistarr-unraid.png</Icon>
+  <ExtraParams/>
+  <PostArgs/>
+  <CPUset/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires/>
+  <Config Name="WebUI Port" Target="8585" Default="8585" Mode="tcp" Description="Port for the Playlistarr web UI." Type="Port" Display="always" Required="true" Mask="false">8585</Config>
+  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/playlistarr/config" Mode="rw" Description="Rules, settings, history and posters." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/playlistarr/config</Config>
+  <Config Name="Plex URL" Target="PLEX_URL" Default="http://192.168.1.10:32400" Mode="" Description="Your Plex server address (LAN IP + port 32400)." Type="Variable" Display="always" Required="true" Mask="false">http://192.168.1.10:32400</Config>
+  <Config Name="Plex Token" Target="PLEX_TOKEN" Default="" Mode="" Description="The server owner's X-Plex-Token. Needed for per-user playlists." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="App Password" Target="APP_PASSWORD" Default="" Mode="" Description="Optional. If set, the web UI asks for this password (any username)." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="Log level" Target="LOG_LEVEL" Default="INFO" Mode="" Description="INFO or DEBUG." Type="Variable" Display="advanced" Required="false" Mask="false">INFO</Config>
+</Container>

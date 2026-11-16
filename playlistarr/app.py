@@ -1,0 +1,493 @@
+"""Playlistarr web app — Flask routes and scheduler."""
+import json
+import logging
+import os
+from datetime import datetime, timezone
+
+import requests
+from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.cron import CronTrigger
+from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory
+
+from . import engine, notify, store
+from .presets import PRESETS
+
+VERSION = os.environ.get("PLAYLISTARR_VERSION", "2.0.0")
+APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATIC = os.path.join(HERE, "static")
+ICONS = os.path.join(STATIC, "icons")
+
+logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
+                    format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("playlistarr")
+logging.getLogger("apscheduler").setLevel(logging.WARNING)
+
+app = Flask(__name__, static_folder=STATIC, static_url_path="/static")
+app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024
+scheduler = BackgroundScheduler()
+
+
+# ── Scheduler ──────────────────────────────────────────────────────
+def reschedule():
+    for job in scheduler.get_jobs():
+        if job.id != "housekeeping":
+            job.remove()
+    for r in store.load_rules():
+        if r.get("schedule_enabled") and r.get("cron"):
+            try:
+                scheduler.add_job(engine.run_rule, CronTrigger.from_crontab(r["cron"]),
+                                  args=[r["id"], "schedule"], id=r["id"], replace_existing=True,
+                                  misfire_grace_time=3600, coalesce=True)
+            except ValueError as e:
+                log.warning("bad cron for %s: %s", r["name"], e)
+
+
+def next_runs():
+    return {j.id: j.next_run_time.isoformat() if j.next_run_time else None
+            for j in scheduler.get_jobs()}
+
+
+# ── Auth & errors ──────────────────────────────────────────────────
+@app.before_request
+def basic_auth():
+    if not APP_PASSWORD or request.path in ("/site.webmanifest",) or request.path.startswith("/icons/"):
+        return None
+    auth = request.authorization
+    if auth and auth.password == APP_PASSWORD:
+        return None
+    return Response("Login required", 401, {"WWW-Authenticate": 'Basic realm="Playlistarr"'})
+
+
+@app.errorhandler(Exception)
+def handle_error(e):
+    code = getattr(e, "code", 500)
+    if not isinstance(code, int):
+        code = 500
+    if code == 500:
+        log.exception("request failed")
+    msg = getattr(e, "description", None) or str(e)
+    return jsonify(error=msg), code
+
+
+def body():
+    return request.get_json(force=True, silent=True) or {}
+
+
+def need_rule(rule_id):
+    r = store.get_rule(rule_id)
+    if r is None:
+        abort(404, "Rule not found")
+    return r
+
+
+# ── Static & icons ─────────────────────────────────────────────────
+@app.get("/")
+def index():
+    return send_from_directory(STATIC, "index.html")
+
+
+@app.get("/favicon.ico")
+def favicon():
+    return send_from_directory(ICONS, "favicon.ico")
+
+
+@app.get("/site.webmanifest")
+def manifest():
+    return send_from_directory(ICONS, "site.webmanifest", mimetype="application/manifest+json")
+
+
+@app.get("/icons/<path:name>")
+def icons(name):
+    return send_from_directory(ICONS, name)
+
+
+# ── Status ─────────────────────────────────────────────────────────
+@app.get("/api/status")
+def status():
+    try:
+        p = engine.plex()
+        secs = engine.media_sections(p)
+        return jsonify(ok=True, server=p.friendlyName, version=VERSION,
+                       libraries=[{"title": s.title, "type": s.type} for s in secs])
+    except Exception as e:  # noqa: BLE001
+        engine.reset_connection()
+        return jsonify(ok=False, error=str(e), plex_url=engine.PLEX_URL, version=VERSION)
+
+
+@app.get("/api/thumb")
+def thumb():
+    path = request.args.get("path", "")
+    if not path.startswith(("/library/", "/playlists/")):
+        abort(400, "bad path")
+    try:
+        url = engine.plex().transcodeImage(path, height=240, width=160)
+        r = requests.get(url, timeout=15)
+    except Exception:  # noqa: BLE001
+        return Response(status=404)
+    return Response(r.content, r.status_code,
+                    {"Content-Type": r.headers.get("Content-Type", "image/jpeg"),
+                     "Cache-Control": "max-age=86400"})
+
+
+@app.get("/api/users")
+def users():
+    try:
+        return jsonify(ok=True, users=engine.plex_users())
+    except Exception as e:  # noqa: BLE001
+        return jsonify(ok=False, users=[], error=str(e))
+
+
+# ── Rules ──────────────────────────────────────────────────────────
+EDITABLE = {"name", "playlist_title", "output", "description", "include_episodes", "include_movies",
+            "libraries", "only_shows", "keywords", "exclude_words", "fields", "months", "month_mode",
+            "unwatched_only", "sort", "interleave_every", "limit_mode", "limit_value", "limit_pick",
+            "include_owner", "users", "write_label", "extra", "exclude", "schedule_enabled", "cron",
+            "season"}
+
+
+def clean(b):
+    out = {k: v for k, v in b.items() if k in EDITABLE}
+    if out.get("schedule_enabled") and out.get("cron"):
+        try:
+            CronTrigger.from_crontab(out["cron"])
+        except ValueError as e:
+            abort(400, f"Invalid cron: {e}")
+    if "playlist_title" in out and not str(out["playlist_title"]).strip():
+        abort(400, "Playlist title is required")
+    season = out.get("season")
+    if season and season.get("enabled"):
+        try:
+            for k in ("start", "end"):
+                mo, d = engine._md(season[k])
+                datetime(2024, mo, d)
+        except Exception:  # noqa: BLE001
+            abort(400, "Season dates must look like MM-DD, e.g. 11-15")
+    return out
+
+
+@app.get("/api/presets")
+def presets():
+    return jsonify([{"id": p["id"], "label": p["label"], "emoji": p["emoji"]} for p in PRESETS])
+
+
+@app.get("/api/rules")
+def list_rules():
+    nr = next_runs()
+    return jsonify([{**r, "next_run": nr.get(r["id"]), "in_season": engine.in_season(r)}
+                    for r in store.load_rules()])
+
+
+@app.post("/api/rules")
+def create_rule():
+    b = body()
+    preset = next((p for p in PRESETS if p["id"] == b.get("preset")), None)
+    base = json.loads(json.dumps(preset["rule"])) if preset else {}
+    rule = store.add_rule({**base, **clean(b.get("rule") or {})})
+    reschedule()
+    return jsonify(rule), 201
+
+
+@app.put("/api/rules/<rule_id>")
+def put_rule(rule_id):
+    old = need_rule(rule_id)
+    changes = clean(body())
+    if "description" in changes and changes["description"] != old.get("description"):
+        changes["meta_dirty"] = True
+    rule = store.update_rule(rule_id, changes)
+    reschedule()
+    return jsonify(rule)
+
+
+@app.delete("/api/rules/<rule_id>")
+def delete_rule(rule_id):
+    r = need_rule(rule_id)
+    if r.get("poster"):
+        try:
+            os.remove(os.path.join(store.POSTER_DIR, r["poster"]))
+        except OSError:
+            pass
+    store.delete_rule(rule_id)
+    reschedule()
+    return jsonify(ok=True)
+
+
+@app.post("/api/rules/<rule_id>/duplicate")
+def duplicate_rule(rule_id):
+    r = need_rule(rule_id)
+    copy = {k: v for k, v in r.items() if k in EDITABLE}
+    copy["name"] = r["name"] + " (copy)"
+    copy["playlist_title"] = r["playlist_title"] + " (copy)"
+    rule = store.add_rule(copy)
+    reschedule()
+    return jsonify(rule), 201
+
+
+@app.post("/api/rules/<rule_id>/preview")
+def preview(rule_id):
+    rule = need_rule(rule_id)
+    targets = engine.targets_for(rule)
+    uid, who = (targets[0] if targets else (None, "You"))
+    if rule.get("output") == "collection":
+        uid, who = None, "Library"
+    server = engine.user_server(uid)
+    m = engine.compute_matches(rule, server)
+    d = engine.diff(rule, server, m.included)
+    total_ms = sum(getattr(t[0], "duration", 0) or 0 for t in m.included)
+    return jsonify(
+        included=[engine.item_json(*t) for t in m.included],
+        excluded=[engine.item_json(*t) for t in m.excluded],
+        missing=[engine.ref_label(r) for r in m.missing],
+        warnings=m.warnings, trimmed=m.trimmed, diff=d, preview_for=who,
+        targets=[n for _, n in targets] if rule.get("output") != "collection" else ["Library"],
+        in_season=engine.in_season(rule), total_minutes=round(total_ms / 60000))
+
+
+@app.post("/api/rules/<rule_id>/toggle")
+def toggle(rule_id):
+    """Body: {ratingKey, action: exclude|include|add|remove_extra}"""
+    b = body()
+    rule = need_rule(rule_id)
+    obj = engine.plex().fetchItem(int(b["ratingKey"]))
+    ref = engine.item_ref(obj)
+    k = engine.ref_key(ref)
+    extra, exclude = list(rule["extra"]), list(rule["exclude"])
+    strip = lambda lst: [r for r in lst if engine.ref_key(r) != k]  # noqa: E731
+    action = b.get("action")
+    if action == "exclude":
+        extra, exclude = strip(extra), strip(exclude) + [ref]
+    elif action == "include":
+        exclude = strip(exclude)
+    elif action == "add":
+        exclude, extra = strip(exclude), strip(extra) + [ref]
+    elif action == "remove_extra":
+        extra = strip(extra)
+    else:
+        abort(400, "bad action")
+    return jsonify(store.update_rule(rule_id, {"extra": extra, "exclude": exclude}))
+
+
+@app.post("/api/rules/<rule_id>/apply")
+def apply(rule_id):
+    need_rule(rule_id)
+    return jsonify(engine.run_rule(rule_id, trigger="manual"))
+
+
+@app.post("/api/rules/<rule_id>/poster")
+def upload_poster(rule_id):
+    rule = need_rule(rule_id)
+    f = request.files.get("file")
+    if not f or not f.filename:
+        abort(400, "No file")
+    ext = os.path.splitext(f.filename)[1].lower()
+    if ext not in (".png", ".jpg", ".jpeg", ".webp"):
+        abort(400, "Poster must be PNG, JPG or WebP")
+    os.makedirs(store.POSTER_DIR, exist_ok=True)
+    if rule.get("poster"):
+        try:
+            os.remove(os.path.join(store.POSTER_DIR, rule["poster"]))
+        except OSError:
+            pass
+    name = f"{rule_id}{ext}"
+    f.save(os.path.join(store.POSTER_DIR, name))
+    return jsonify(store.update_rule(rule_id, {"poster": name, "meta_dirty": True}))
+
+
+@app.get("/api/rules/<rule_id>/poster")
+def get_poster(rule_id):
+    rule = need_rule(rule_id)
+    if not rule.get("poster"):
+        abort(404, "No poster")
+    return send_file(os.path.join(store.POSTER_DIR, rule["poster"]), max_age=0)
+
+
+@app.delete("/api/rules/<rule_id>/poster")
+def delete_poster(rule_id):
+    rule = need_rule(rule_id)
+    if rule.get("poster"):
+        try:
+            os.remove(os.path.join(store.POSTER_DIR, rule["poster"]))
+        except OSError:
+            pass
+    return jsonify(store.update_rule(rule_id, {"poster": None}))
+
+
+@app.get("/api/rules/export")
+def export_rules():
+    data = [{k: v for k, v in r.items() if k in EDITABLE} for r in store.load_rules()]
+    stamp = datetime.now().strftime("%Y%m%d")
+    return Response(json.dumps({"playlistarr": VERSION, "rules": data}, indent=2),
+                    mimetype="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="playlistarr-rules-{stamp}.json"'})
+
+
+@app.post("/api/rules/import")
+def import_rules():
+    b = body()
+    rules = b.get("rules") if isinstance(b, dict) else b
+    if not isinstance(rules, list):
+        abort(400, "Expected a Playlistarr export file")
+    added = [store.add_rule({k: v for k, v in r.items() if k in EDITABLE})
+             for r in rules if isinstance(r, dict)]
+    reschedule()
+    return jsonify(imported=len(added))
+
+
+# ── Browsing ───────────────────────────────────────────────────────
+@app.get("/api/search")
+def search():
+    q = request.args.get("q", "").strip()
+    if len(q) < 2:
+        return jsonify(shows=[], items=[])
+    shows, items = [], []
+    for s in engine.media_sections(engine.plex()):
+        if s.type == "show":
+            shows += [{"ratingKey": str(x.ratingKey), "title": x.title, "year": x.year,
+                       "thumb": x.thumb, "library": s.title}
+                      for x in s.search(title=q, libtype="show", maxresults=20)]
+            items += [engine.item_json(e) for e in s.search(title=q, libtype="episode", maxresults=40)]
+        else:
+            items += [engine.item_json(m) for m in s.search(title=q, libtype="movie", maxresults=30)]
+    return jsonify(shows=shows[:20], items=items[:80])
+
+
+@app.get("/api/shows/<int:key>/episodes")
+def show_episodes(key):
+    show = engine.plex().fetchItem(key)
+    return jsonify(title=show.title, episodes=[engine.item_json(e) for e in show.episodes()])
+
+
+# ── Playlists (any user) ───────────────────────────────────────────
+def srv():
+    return engine.user_server(request.args.get("user") or None)
+
+
+def get_playlist(key):
+    pl = srv().fetchItem(key)
+    if getattr(pl, "TYPE", None) != "playlist":
+        abort(404, "Not a playlist")
+    return pl
+
+
+def editable(pl):
+    if pl.smart:
+        abort(400, "Smart playlists are read-only")
+
+
+@app.get("/api/playlists")
+def playlists():
+    managed = {r["playlist_title"]: r["name"] for r in store.load_rules() if r.get("output") != "collection"}
+    return jsonify([{"ratingKey": str(p.ratingKey), "title": p.title, "smart": bool(p.smart),
+                     "count": p.leafCount, "duration": p.duration, "rule": managed.get(p.title)}
+                    for p in srv().playlists(playlistType="video")])
+
+
+def playlist_json(pl):
+    return jsonify(title=pl.title, smart=bool(pl.smart),
+                   items=[engine.item_json(i) for i in pl.items()])
+
+
+@app.get("/api/playlists/<int:key>")
+def playlist_items(key):
+    return playlist_json(get_playlist(key))
+
+
+@app.post("/api/playlists/<int:key>/remove")
+def playlist_remove(key):
+    pl = get_playlist(key)
+    editable(pl)
+    keys = {str(k) for k in body().get("ratingKeys", [])}
+    pl.removeItems([i for i in pl.items() if str(i.ratingKey) in keys])
+    return playlist_json(get_playlist(key))
+
+
+@app.post("/api/playlists/<int:key>/add")
+def playlist_add(key):
+    pl = get_playlist(key)
+    editable(pl)
+    s = srv()
+    pl.addItems([s.fetchItem(int(k)) for k in body().get("ratingKeys", [])])
+    return playlist_json(get_playlist(key))
+
+
+@app.post("/api/playlists/<int:key>/move")
+def playlist_move(key):
+    pl = get_playlist(key)
+    editable(pl)
+    b = body()
+    items = {str(i.ratingKey): i for i in pl.items()}
+    item = items.get(str(b.get("ratingKey")))
+    if item is None:
+        abort(404, "Item not in playlist")
+    after = items.get(str(b.get("afterRatingKey"))) if b.get("afterRatingKey") else None
+    pl.moveItem(item, after=after)
+    return playlist_json(get_playlist(key))
+
+
+@app.post("/api/playlists/<int:key>/rename")
+def playlist_rename(key):
+    pl = get_playlist(key)
+    title = (body().get("title") or "").strip()
+    if not title:
+        abort(400, "Title required")
+    pl.editTitle(title)
+    return jsonify(ok=True)
+
+
+@app.delete("/api/playlists/<int:key>")
+def playlist_delete(key):
+    get_playlist(key).delete()
+    return jsonify(ok=True)
+
+
+# ── History & settings ─────────────────────────────────────────────
+@app.get("/api/history")
+def history():
+    return jsonify(store.load_history())
+
+
+@app.delete("/api/history")
+def clear_history():
+    store.clear_history()
+    return jsonify(ok=True)
+
+
+@app.get("/api/settings")
+def get_settings():
+    return jsonify(settings=store.load_settings(), version=VERSION,
+                   plex_url=engine.PLEX_URL, password=bool(APP_PASSWORD))
+
+
+@app.put("/api/settings")
+def put_settings():
+    return jsonify(settings=store.save_settings(body()))
+
+
+@app.post("/api/settings/test")
+def test_alert():
+    s = {**store.load_settings(), **{k: v for k, v in body().items() if k in store.SETTINGS_DEFAULTS}}
+    event = {"rule": "Test alert", "rule_id": "test", "playlist": "Playlistarr", "trigger": "test",
+             "at": datetime.now(timezone.utc).isoformat(), "ok": True, "changed": True,
+             "targets": [{"user": "You", "action": "updated", "count": 12, "added": 2, "removed": 1}],
+             "added_titles": ["Example Show S01E10 – A Very Special Episode", "Example Movie (2003)"],
+             "removed_titles": ["Another Show S02E05 – Not Festive"]}
+    res = notify.send(s, event, force=True)
+    if not res:
+        abort(400, "No alert URLs set")
+    return jsonify(results=[{"channel": c, "ok": o, "error": e} for c, o, e in res])
+
+
+# ── Startup ────────────────────────────────────────────────────────
+def start():
+    if not store.rules_exist():
+        christmas = next(p for p in PRESETS if p["id"] == "christmas")
+        store.add_rule(json.loads(json.dumps(christmas["rule"])))
+    scheduler.add_job(engine.housekeeping, CronTrigger(hour=3, minute=15), id="housekeeping",
+                      replace_existing=True, misfire_grace_time=6 * 3600, coalesce=True)
+    reschedule()
+    if not scheduler.running:
+        scheduler.start()
+    log.info("Playlistarr %s started — Plex at %s", VERSION, engine.PLEX_URL)
+
+
+start()

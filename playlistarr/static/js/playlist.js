@@ -16,10 +16,10 @@ function renderPL() {
   const r = PL.rule, d = PL.draft;
   $('#view').innerHTML = `<div class="screen"><div class="wrap" style="max-width:960px">
     <div class="topbar back sticky"><a class="icon-btn" href="#/home" aria-label="Back">${ic('left', 24)}</a>
-      <div class="title">${esc(d.playlist_title)}<small>${r.scope === 'shows' && r.wishlist_shows.length ? esc(r.wishlist_shows.map((s) => s.title).join(', ')) : 'From your library'}${r.users?.length ? ` · +${r.users.length} people` : ''}</small></div>
+      <div class="title">${esc(d.playlist_title)}<small>${r.scope === 'shows' && (r.wishlist_shows.length || (r.wish_movies || []).length) ? esc([...r.wishlist_shows.map((s) => s.title), ...(r.wish_movies || []).map((m) => m.title)].join(', ')) : 'From your library'}${r.users?.length ? ` · +${r.users.length} people` : ''}</small></div>
       <button class="icon-btn" id="p_more" aria-label="More">${ic('more', 24)}</button></div>
     ${r.season?.enabled && !r.in_season ? notice('info', 'calendar', `Off season. It comes back on <b>${esc(r.season.start)}</b>. <b>Update in Plex</b> still works now.`) : ''}
-    <div class="segs"><button class="seg ${PL.tab === 'items' ? 'on' : ''}" data-tab="items">${ic('playlist', 18)}Episodes</button>
+    <div class="segs"><button class="seg ${PL.tab === 'items' ? 'on' : ''}" data-tab="items">${ic('playlist', 18)}${(r.wish_movies || []).length || r.include_movies ? 'Items' : 'Episodes'}</button>
       <button class="seg ${PL.tab === 'customize' ? 'on' : ''}" data-tab="customize">${ic('settings', 18)}Customize</button></div>
     <div id="p_body"></div>
     <div class="actionbar"><button class="btn ${App.dirty ? '' : 'hidden'}" id="p_save">${ic('save', 18)}Save</button><span class="spacer"></span>
@@ -71,7 +71,7 @@ async function renderItems() {
   bindAskBox('more', addMore);
   try {
     const r = await api(`/api/rules/${PL.rule.id}/items`);
-    PL.items = r.items; PL.sonarr = r.sonarr;
+    PL.items = r.items; PL.sonarr = r.sonarr; PL.radarr = r.radarr;
   } catch (e) { $('#p_items').innerHTML = notice('warn', 'alert', esc(e.message)); return; }
   drawItems();
 }
@@ -82,8 +82,8 @@ function drawItems() {
   $('#p_items').innerHTML = `${summaryStats({ ...s, to_grab: fresh.length }, 'rule')}
     ${fresh.length ? `<div class="notice acc" style="margin-top:16px">${ic('sparkles', 20)}<div class="grow"><b>${fresh.length} new match${fresh.length === 1 ? '' : 'es'}</b> since you set this up.</div></div>
       <div class="toolbar" style="margin-top:0"><span class="muted">Tick the ones to grab.</span><span class="spacer"></span>
-      <button class="chip-btn on" id="p_graball">${ic('download', 16)}Grab all</button></div>${itemListHtml(fresh, 'rule', PL.sonarr)}` : ''}
-    ${itemListHtml(rest, 'rule', PL.sonarr) || `<div class="empty"><div class="big">${ic('search', 32)}</div><h4>Nothing yet</h4>Add a show above, or change the keywords under Customize.</div>`}`;
+      <button class="chip-btn on" id="p_graball">${ic('download', 16)}Grab all</button></div>${itemListHtml(fresh, 'rule', { sonarr: PL.sonarr, radarr: PL.radarr }, PL.rule)}` : ''}
+    ${itemListHtml(rest, 'rule', { sonarr: PL.sonarr, radarr: PL.radarr }, PL.rule) || `<div class="empty"><div class="big">${ic('search', 32)}</div><h4>Nothing yet</h4>Add a show above, or change the keywords under Customize.</div>`}`;
   $$('#p_items .row-item.pick').forEach((row) => row.onclick = (e) => {
     if (e.target.closest('.acts')) return;
     const it = PL.items.find((i) => i.key === row.dataset.k && i.kind === row.dataset.kind);
@@ -107,11 +107,11 @@ function drawItems() {
 /* Add more: ask → sheet with only the new items → merge */
 async function addMore(prompt) {
   const r = await api('/api/ask', { method: 'POST', body: { prompt, rule_id: PL.rule.id } });
-  let items = r.items.map((i) => ({ ...i, checked: !(!r.sonarr && i.status === 'missing') }));
+  let items = r.items.map((i) => ({ ...i, checked: !(i.status === 'missing' && !canGrab(i, r)) }));
   const draw = () => {
     const s = localSummary(items);
     $('#am_body').innerHTML = `<div class="answer" style="margin-bottom:10px">${esc(r.answer || '')}</div>
-      ${items.length ? summaryStats(s, 'draft') + itemListHtml(items, 'draft', r.sonarr) : '<div class="empty">No new matches found.</div>'}`;
+      ${items.length ? summaryStats(s, 'draft') + itemListHtml(items, 'draft', r) : '<div class="empty">No new matches found.</div>'}`;
     $$('#am_body .row-item.pick').forEach((row) => row.onclick = () => {
       const it = items.find((i) => i.key === row.dataset.k); if (!it || $('.cbox', row).disabled) return; it.checked = !it.checked; draw(); });
     $('#am_go').disabled = !(s.episodes + s.movies);

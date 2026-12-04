@@ -27,6 +27,23 @@ Routes.settings = async () => {
     <div class="field" style="margin-top:14px"><label>Tag for shows Playlistarr adds</label><input class="input" id="s_tag" value="${esc(s.sonarr_tag)}" style="max-width:260px"></div>
     <div class="toolbar" style="margin:16px 0 0"><button class="btn pri" id="s_ssave">${ic('save', 18)}Save Sonarr settings</button></div></div>
 
+  <div class="card"><h3>${ic('film', 20)}Radarr<span class="r">${App.status.radarr ? '<span class="tag green">Connected</span>' : '<span class="tag">Not set up</span>'}</span></h3>
+    <p class="hint" style="margin:-4px 0 14px">Grabs the movies you ask for that aren’t in your library. Find the API key in Radarr under <b>Settings → General</b>.</p>
+    <div class="grid2"><div class="field"><label>Radarr address</label><input class="input" id="r_url" value="${esc(s.radarr_url)}" placeholder="http://192.168.1.10:7878" ${s.radarr_env ? 'disabled' : ''}></div>
+      <div class="field"><label>API key</label><input class="input mono" id="r_key" type="password" placeholder="${s.radarr_has_key ? '•••••••• saved (leave blank to keep)' : 'Paste the API key'}" autocomplete="off"></div></div>
+    <div class="toolbar" style="margin:14px 0 0"><button class="btn sm" id="r_test">${ic('link', 16)}Test connection</button><span class="hint" id="r_res"></span></div>
+    <div class="grid2" style="margin-top:14px"><div class="field"><label>Quality profile for new movies</label><select class="select" id="r_prof"><option value="">${s.radarr_profile_id ? 'Profile #' + s.radarr_profile_id : 'Radarr’s first profile'}</option></select></div>
+      <div class="field"><label>Root folder for new movies</label><select class="select" id="r_root"><option value="${esc(s.radarr_root)}">${esc(s.radarr_root || 'Radarr’s first root folder')}</option></select></div></div>
+    <p class="hint">Movies are much bigger than episodes, so a 1080p profile is a good choice here.</p>
+    <div class="toolbar" style="margin:16px 0 0"><button class="btn pri" id="r_save">${ic('save', 18)}Save Radarr settings</button></div></div>
+
+  <div class="card"><h3>${ic('info', 20)}TMDB<span class="r">${s.tmdb_has_key ? '<span class="tag green">On</span>' : '<span class="tag">Optional</span>'}</span></h3>
+    <p class="hint" style="margin:-4px 0 14px">Finds complete film series (e.g. every Middle-earth film) and checks movie names. Free key at
+      <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener" style="color:var(--accent)">themoviedb.org</a>. The same key works in Pocketarr.</p>
+    <div class="field"><label>API key (v3 key or v4 read token)</label><input class="input mono" id="t_key" type="password" autocomplete="off"
+      placeholder="${s.tmdb_env ? 'Set in the container' : s.tmdb_has_key ? '•••••••• saved (leave blank to keep)' : 'Paste the key'}" ${s.tmdb_env ? 'disabled' : ''}></div>
+    <div class="toolbar" style="margin:14px 0 0"><button class="btn pri" id="t_save">${ic('save', 18)}Save</button></div></div>
+
   <div class="card"><h3>${ic('bell', 20)}Alerts</h3>
     <p class="hint" style="margin:-4px 0 14px">Get a message when a scheduled run changes something, episodes need approval, or something fails.</p>
     <div class="grid2">
@@ -71,6 +88,22 @@ Routes.settings = async () => {
   if (App.status.sonarr) api('/api/sonarr/test', { method: 'POST', body: {} }).then((res) => res.ok && fillOptions(res)).catch(() => {});
   $('#s_ssave').onclick = (e) => busy(e.currentTarget, async () => {
     await api('/api/settings', { method: 'PUT', body: sv() }); await loadStatus(); toast('Sonarr settings saved'); Routes.settings(); });
+  const rfill = (res) => {
+    $('#r_prof').innerHTML = res.profiles.map((p) => `<option value="${p.id}" ${p.id === s.radarr_profile_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+    $('#r_root').innerHTML = res.roots.map((f) => `<option value="${esc(f.path)}" ${f.path === s.radarr_root ? 'selected' : ''}>${esc(f.path)}${f.free ? ` (${Math.round(f.free / 1e9)} GB free)` : ''}</option>`).join('');
+  };
+  $('#r_test').onclick = (e) => busy(e.currentTarget, async () => {
+    const res = await api('/api/radarr/test', { method: 'POST', body: { url: $('#r_url').value.trim(), key: $('#r_key').value.trim() } });
+    $('#r_res').innerHTML = res.ok ? `<span class="ok-t">Connected to Radarr ${esc(res.version)}</span>` : `<span class="err-t">${esc(res.error)}</span>`;
+    if (res.ok) rfill(res);
+  });
+  if (App.status.radarr) api('/api/radarr/test', { method: 'POST', body: {} }).then((res) => res.ok && rfill(res)).catch(() => {});
+  $('#r_save').onclick = (e) => busy(e.currentTarget, async () => {
+    await api('/api/settings', { method: 'PUT', body: { radarr_url: $('#r_url').value.trim(), radarr_api_key: $('#r_key').value.trim(),
+      radarr_profile_id: $('#r_prof').value ? +$('#r_prof').value : s.radarr_profile_id, radarr_root: $('#r_root').value } });
+    await loadStatus(); toast('Radarr settings saved'); Routes.settings(); });
+  $('#t_save').onclick = (e) => busy(e.currentTarget, async () => {
+    await api('/api/settings', { method: 'PUT', body: { tmdb_api_key: $('#t_key').value.trim() } }); await loadStatus(); toast('Saved'); Routes.settings(); });
   const av = () => ({ discord_url: $('#s_discord').value.trim(), ha_url: $('#s_ha').value.trim(), webhook_url: $('#s_hook').value.trim(),
     base_url: $('#s_base').value.trim(), notify_on: $('#s_on').value, notify_manual: $('#s_manual').checked });
   $('#s_asave').onclick = (e) => busy(e.currentTarget, async () => { await api('/api/settings', { method: 'PUT', body: av() }); toast('Alerts saved'); });

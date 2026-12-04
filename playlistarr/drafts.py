@@ -1,7 +1,7 @@
 """One list for a playlist: what you already have and what can be grabbed, for drafts and saved rules."""
 import json
 
-from . import engine, nlp, sonarr, store, wishlist
+from . import engine, movies, nlp, sonarr, store, wishlist
 from .presets import PRESETS
 
 WISH_STATUS = {
@@ -32,6 +32,7 @@ def build_draft(plan, base=None):
         if m:
             shows.append({"id": m["id"], "title": m["title"], "year": m.get("year"), "tvdb_id": m.get("tvdb_id"),
                           "poster": m.get("poster"), "network": m.get("network")})
+    found_movies, missing_movies = resolve_movies(plan)
     title = plan.get("title") or "New playlist"
     if plan.get("_basic") and len(resolved) == 1 and resolved[0]["match"]:
         title = title.replace(resolved[0]["query"], resolved[0]["match"]["title"], 1)
@@ -41,26 +42,33 @@ def build_draft(plan, base=None):
         d = json.loads(json.dumps(base))
         have = {s["id"] for s in d.get("wishlist_shows", [])}
         d["wishlist_shows"] += [s for s in shows if s["id"] not in have]
+        have_m = {m["tmdb_id"] for m in d.get("wish_movies", [])}
+        d["wish_movies"] = d.get("wish_movies", []) + [m for m in found_movies if m["tmdb_id"] not in have_m]
         d["keywords"] = sorted(set(d.get("keywords", [])) | set(plan.get("keywords", [])))
         d["exclude_words"] = sorted(set(d.get("exclude_words", [])) | set(plan.get("exclude_words", [])))
         if d["wishlist_shows"]:
             d["scope"] = d.get("scope") if d.get("scope") == "shows" else d.get("scope", "shows")
         if plan.get("include_movies"):
             d["include_movies"] = True
+        resolved += [{"query": q, "match": None, "alternatives": [], "kind": "movie"} for q in missing_movies]
         return d, resolved
+    resolved += [{"query": q, "match": None, "alternatives": [], "kind": "movie"} for q in missing_movies]
     d = json.loads(json.dumps(store.RULE_DEFAULTS))
     d.update({
         "name": title, "playlist_title": title,
-        "scope": "shows" if shows and plan.get("scope") != "library" else "library",
+        "scope": "shows" if (shows or found_movies) and plan.get("scope") != "library" else "library",
         "wishlist_shows": shows,
+        "wish_movies": found_movies,
+        "story_order": plan.get("story_order") or [],
         "keywords": [k.lower() for k in plan.get("keywords", []) if k.strip()],
         "exclude_words": [k.lower() for k in plan.get("exclude_words", []) if k.strip()],
         "months": [int(m) for m in plan.get("months", []) if 1 <= int(m) <= 12],
         "month_mode": "off",
         "fields": ["title", "summary"] + (["genre", "collection", "label"] if plan.get("scope") == "library" else []),
         "include_episodes": True,
-        "include_movies": bool(plan.get("include_movies")),
-        "sort": "show_airdate",
+        "include_movies": bool(plan.get("include_movies", True)),
+        "sort": "story" if plan.get("order") == "story" and plan.get("story_order") else
+                ("airdate" if found_movies else "show_airdate"),
         "wish_ask": True, "wish_auto": False,
     })
     if season.get("start") and season.get("end"):
@@ -70,11 +78,42 @@ def build_draft(plan, base=None):
     return d, resolved
 
 
+def resolve_movies(plan):
+    """Named movies + franchise films, each verified on TMDB/Radarr. Returns (found, names not found)."""
+    found, missing, seen = [], [], set()
+    if movies.tmdb_key() and plan.get("franchise"):
+        try:
+            for m in movies.tmdb_collection(plan["franchise"]):
+                if m["tmdb_id"] not in seen:
+                    seen.add(m["tmdb_id"])
+                    found.append(m)
+        except Exception as e:  # noqa: BLE001
+            engine.log.warning("collection lookup failed: %s", e)
+    for want in plan.get("movies") or []:
+        title = (want or {}).get("title")
+        if not title:
+            continue
+        m = movies.resolve(title, want.get("year"))
+        if m is None:
+            if movies.can_lookup():
+                missing.append(f"{title}{' (' + str(want['year']) + ')' if want.get('year') else ''}")
+            else:  # no way to verify: keep it, matched against your library by title/year only
+                m = {"tmdb_id": f"t:{title.lower()}:{want.get('year') or ''}", "title": title, "year": want.get("year"),
+                     "poster": None, "release_date": None, "unverified": True}
+        if m and m["tmdb_id"] not in seen:
+            seen.add(m["tmdb_id"])
+            found.append(m)
+    found.sort(key=lambda m: (m.get("release_date") or str(m.get("year") or 9999)))
+    return found, missing
+
+
 # ── Unified items ──────────────────────────────────────────────────
 def _wish_item(i, status=None):
     st = status or ("in_library" if i.get("plex") else "missing")
     ref = i.get("plex")
-    return {"kind": "wish", "key": i["key"], "type": "episode", "title": i.get("title"), "show": i.get("show"),
+    return {"kind": "wish", "key": i["key"], "type": i.get("type") or "episode", "year": i.get("year"),
+            "unverified": str(i.get("tmdb_id", "")).startswith("t:"),
+            "title": i.get("title"), "show": i.get("show"),
             "season": i.get("season"), "episode": i.get("episode"), "special": i.get("special"),
             "airdate": i.get("airdate"), "thumb": i.get("image") or i.get("poster"), "status": st,
             "state": i.get("state"), "progress": i.get("progress"), "note": i.get("note"),
@@ -97,11 +136,14 @@ def _ref_key(ref):
 def preview(draft, server):
     """Items for an unsaved draft: online matches for named shows + library matches (movies, or whole library)."""
     items, errors = [], []
-    if draft.get("scope") == "shows" and draft.get("wishlist_shows"):
+    if draft.get("wishlist_shows") or draft.get("wish_movies"):
         found, errors = wishlist.collect(draft, server)
         for d in found:
             it = _wish_item(d)
+            if it["unverified"] and not d.get("plex"):
+                continue  # can't grab a movie we couldn't verify, and it isn't in Plex
             it["checked"] = True
+            it["_raw"] = d
             items.append(it)
     tmp = {k: v for k, v in draft.items() if k != "id"}
     need_library = draft.get("scope") == "library" or draft.get("include_movies")
@@ -132,14 +174,7 @@ def create(draft, unchecked):
     items, _ = preview(draft, server)
     excl = [i["ref"] for i in items if i["key"] in unchecked and i["status"] == "in_library" and i.get("ref")]
     rule = store.add_rule({**{k: v for k, v in draft.items() if k in store.RULE_DEFAULTS}, "exclude": excl})
-    found = []
-    for i in items:
-        if i["kind"] == "wish":
-            d = {k: i.get(k) for k in ("key", "show", "show_id", "season", "episode", "title", "airdate", "reason",
-                                       "detail", "special")}
-            show = next((s for s in draft["wishlist_shows"] if s["id"] == i["show_id"]), {})
-            d.update(tvdb_id=show.get("tvdb_id"), poster=show.get("poster"), image=i.get("thumb"), plex=i.get("ref"))
-            found.append(d)
+    found = [i["_raw"] for i in items if i["kind"] == "wish" and i.get("_raw")]
     wishlist.seed(rule["id"], found, unchecked)
     event = engine.run_rule(rule["id"], trigger="manual")
     return store.get_rule(rule["id"]), event
@@ -229,18 +264,12 @@ def merge(rule, draft, unchecked):
     current = {i["key"] for i in rule_items(rule, server)}
     items, _ = preview(draft, server)
     new = [i for i in items if i["key"] not in current]
-    changes = {k: draft[k] for k in ("wishlist_shows", "keywords", "exclude_words", "scope", "include_movies") if k in draft}
+    changes = {k: draft[k] for k in ("wishlist_shows", "wish_movies", "keywords", "exclude_words", "scope", "include_movies",
+                                     "story_order") if k in draft}
     excl = rule.get("exclude", []) + [i["ref"] for i in new if i["key"] in unchecked and i["status"] == "in_library" and i.get("ref")]
     changes["exclude"] = excl
     store.update_rule(rule["id"], changes)
-    found = []
-    for i in new:
-        if i["kind"] == "wish":
-            show = next((s for s in draft["wishlist_shows"] if s["id"] == i["show_id"]), {})
-            found.append({**{k: i.get(k) for k in ("key", "show", "show_id", "season", "episode", "title", "airdate",
-                                                    "reason", "detail", "special")},
-                          "tvdb_id": show.get("tvdb_id"), "poster": show.get("poster"), "image": i.get("thumb"),
-                          "plex": i.get("ref")})
+    found = [i["_raw"] for i in new if i["kind"] == "wish" and i.get("_raw")]
     wishlist.seed(rule["id"], found, unchecked)
     return engine.run_rule(rule["id"], trigger="manual")
 
@@ -249,3 +278,7 @@ def new_items_for(rule, draft, server):
     current = {i["key"] for i in rule_items(rule, server)}
     items, errors = preview(draft, server)
     return [i for i in items if i["key"] not in current], errors
+
+
+def public(items):
+    return [{k: v for k, v in i.items() if k != "_raw"} for i in items]

@@ -9,7 +9,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/va3-tor-byt/playlistarr/issues</Support>
   <Project>https://github.com/va3-tor-byt/playlistarr</Project>
-  <Overview>Playlistarr: tell it what you want to watch ("Christmas episodes from Bob's Burgers") and get one list of what's already in your library and what it will grab. Sonarr downloads only those episodes, not whole seasons, and the Plex playlist fills in as they arrive. Also: whole-library holiday playlists, seasonal auto-removal, per-user playlists, collections, Discord / Home Assistant alerts. Works on phones and desktops.</Overview>
+  <Overview>Playlistarr: tell it what you want to watch ("Christmas episodes from Bob's Burgers") and get one list of what's already in your library and what it will grab. Sonarr downloads only those episodes (not whole seasons), Radarr the missing movies, and the Plex playlist fills in as they arrive. Also: whole-library holiday playlists, seasonal auto-removal, per-user playlists, collections, Discord / Home Assistant alerts. Works on phones and desktops.</Overview>
   <Category>MediaServer:Video Tools:</Category>
   <WebUI>http://[IP]:[PORT:8585]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/va3-tor-byt/playlistarr/main/unraid/playlistarr.xml</TemplateURL>
@@ -27,6 +27,9 @@
   <Config Name="App Password" Target="APP_PASSWORD" Default="" Mode="" Description="Optional. If set, the web UI asks for this password (any username)." Type="Variable" Display="always" Required="false" Mask="true"/>
   <Config Name="Sonarr URL" Target="SONARR_URL" Default="" Mode="" Description="Optional. Sonarr address for the Wishlist (can also be set in the app's Settings)." Type="Variable" Display="advanced" Required="false" Mask="false"/>
   <Config Name="Sonarr API Key" Target="SONARR_API_KEY" Default="" Mode="" Description="Optional. Sonarr API key (can also be set in the app's Settings)." Type="Variable" Display="advanced" Required="false" Mask="true"/>
+  <Config Name="Radarr URL" Target="RADARR_URL" Default="" Mode="" Description="Optional. Radarr address for grabbing movies (can also be set in the app's Settings)." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Radarr API Key" Target="RADARR_API_KEY" Default="" Mode="" Description="Optional. Radarr API key." Type="Variable" Display="advanced" Required="false" Mask="true"/>
+  <Config Name="TMDB API Key" Target="TMDB_API_KEY" Default="" Mode="" Description="Optional. Complete film series and movie checks (same key as Pocketarr)." Type="Variable" Display="advanced" Required="false" Mask="true"/>
   <Config Name="Anthropic API Key" Target="ANTHROPIC_API_KEY" Default="" Mode="" Description="Optional. Lets Claude understand plain-English requests (can also be set in the app's Settings)." Type="Variable" Display="advanced" Required="false" Mask="true"/>
   <Config Name="Log level" Target="LOG_LEVEL" Default="INFO" Mode="" Description="INFO or DEBUG." Type="Variable" Display="advanced" Required="false" Mask="false">INFO</Config>
 </Container>

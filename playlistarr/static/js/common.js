@@ -17,12 +17,32 @@ function statusTag(it) {
   const pct = it.status === 'downloading' && it.progress != null ? ` ${it.progress}%` : '';
   return `<span class="tag ${cls}">${ic(icon, 12)}${label}${pct}</span>`;
 }
-function itemSub(it) {
+function itemSub(it, withShow) {
   if (it.type === 'movie') return `Movie${it.year ? ' · ' + it.year : ''}`;
+  if (withShow) return `${esc(it.show || '')} · ${itemSub(it)}`;
   const ep = it.special ? 'Special' : sxe(it.season || 0, it.episode || 0);
   return `${ep}${it.airdate ? ' · ' + it.airdate : ''}`;
 }
-function groupItems(items) {
+function storyIdx(d) {
+  const n = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const entries = (d && d.story_order) || [];
+  return (it) => {
+    const i = entries.findIndex((e) => it.type === 'movie' ? e.type === 'movie' && n(e.title) === n(it.title)
+      : e.type === 'show' && (n(e.title) === n(it.show) || (n(it.show).length > 5 && n(e.title).includes(n(it.show)))));
+    return i < 0 ? entries.length : i;
+  };
+}
+function groupItems(items, d) {
+  if (d && d.sort === 'story' && (d.story_order || []).length) {
+    const idx = storyIdx(d);
+    const flat = [...items].sort((a, b) => idx(a) - idx(b) || String(a.airdate || '').localeCompare(String(b.airdate || ''))
+      || ((a.season || 99) - (b.season || 99)) || ((a.episode || 0) - (b.episode || 0)));
+    return new Map([['In story order', flat]]);
+  }
+  if (d && d.sort === 'airdate') {
+    return new Map([['In release order', [...items].sort((a, b) => String(a.airdate || '9999').localeCompare(String(b.airdate || '9999'))
+      || ((a.episode || 0) - (b.episode || 0)))]]);
+  }
   const groups = new Map();
   const sorted = [...items].sort((a, b) => (a.type === 'movie') - (b.type === 'movie') || String(a.show || '').localeCompare(String(b.show || ''))
     || ((a.season || 99) - (b.season || 99)) || ((a.episode || 0) - (b.episode || 0)) || String(a.airdate || '').localeCompare(String(b.airdate || '')));
@@ -34,14 +54,17 @@ function groupItems(items) {
   return groups;
 }
 /* mode: 'draft' (local checkboxes) or 'rule' (live actions) */
-function itemListHtml(items, mode, sonarrOk) {
+function canGrab(it, arr) { return it.type === 'movie' ? !!arr.radarr : !!arr.sonarr; }
+function itemListHtml(items, mode, arr, d) {
   if (!items.length) return '';
+  arr = typeof arr === 'object' ? arr : { sonarr: arr, radarr: arr };
   let html = '';
-  for (const [name, list] of groupItems(items)) {
+  for (const [name, list] of groupItems(items, d)) {
     const n = list.filter((i) => i.checked).length;
-    html += `<div class="group-h">${ic(name === 'Movies' ? 'film' : 'tv', 18)}${esc(name)}<span class="n">${n} of ${list.length}</span></div><div class="list">`;
+    const gicon = name === 'Movies' ? 'film' : name.startsWith('In ') ? 'playlist' : 'tv';
+    html += `<div class="group-h">${ic(gicon, 18)}${esc(name)}<span class="n">${n} of ${list.length}</span></div><div class="list">`;
     for (const it of list) {
-      const grabOff = !sonarrOk && (it.status === 'missing' || it.status === 'new');
+      const grabOff = !canGrab(it, arr) && (it.status === 'missing' || it.status === 'new');
       const locked = mode === 'rule' && INFLIGHT.includes(it.status);
       const acts = [];
       if (mode === 'rule' && it.status === 'not_found') acts.push(`<button class="btn xs" data-retry="${esc(it.key)}">${ic('refresh', 14)}Retry</button>`);
@@ -49,8 +72,8 @@ function itemListHtml(items, mode, sonarrOk) {
       html += `<div class="row-item pick ${it.checked ? '' : 'off'}" data-k="${esc(it.key)}" data-kind="${it.kind}">
         <button class="cbox ${it.checked ? 'on' : ''}" ${locked || grabOff ? 'disabled' : ''} aria-label="Include">${ic('check', 16)}</button>
         ${thumb(it.thumb, it.type === 'movie' ? 'poster' : '')}
-        <div class="grow"><div class="l1">${esc(it.title || 'Untitled')}</div><div class="l2">${itemSub(it)}</div>
-          <div class="l3">${statusTag(it)}${grabOff ? '<span class="tag">Needs Sonarr</span>' : ''}</div>
+        <div class="grow"><div class="l1">${esc(it.title || 'Untitled')}</div><div class="l2">${itemSub(it, name.startsWith('In '))}</div>
+          <div class="l3">${statusTag(it)}${grabOff ? `<span class="tag">Needs ${it.type === 'movie' ? 'Radarr' : 'Sonarr'}</span>` : ''}</div>
           ${it.status === 'downloading' ? `<div class="bar"><i style="width:${it.progress || 0}%"></i></div>` : ''}
           ${it.note && mode === 'rule' ? `<div class="l2" style="white-space:normal">${esc(it.note)}</div>` : ''}</div>
         <div class="acts">${acts.join('')}</div></div>`;
@@ -155,4 +178,75 @@ function bindAskBox(id, onSubmit) {
     busy($('.go', f), () => onSubmit(v));
   });
   return { set(v) { ta.value = v; grow(); }, focus() { ta.focus(); } };
+}
+
+/* ── Movie search (TMDB / Radarr) ─────────────────────── */
+function openMovieSearch(onPick, haveIds = []) {
+  const have = new Set(haveIds.map(String));
+  Sheet.open(`${sheetHead('Add a movie')}<div class="bd"><div class="searchbox">${ic('search', 20)}<input id="mvq" placeholder="Any movie, owned or not…" autocomplete="off" enterkeyhint="search"></div>
+    <div id="mvres" style="margin-top:14px"><p class="muted">${App.status.tmdb || App.status.radarr ? 'Movies you don’t have can be grabbed through Radarr.' : 'Connect Radarr or add a TMDB key in Settings to search movies.'}</p></div></div>`);
+  const q = $('#mvq'); let t; q.focus();
+  q.oninput = () => { clearTimeout(t); t = setTimeout(run, 350); };
+  async function run() {
+    if (q.value.trim().length < 2) return;
+    $('#mvres').innerHTML = '<div class="loading"><span class="spin"></span></div>';
+    try {
+      const res = await api('/api/movies/search?q=' + encodeURIComponent(q.value.trim()));
+      $('#mvres').innerHTML = res.map((m, i) => `<div class="row-item nowrap" style="background:var(--card)">${thumb(m.poster, 'poster')}
+        <div class="grow"><div class="l1">${esc(m.title)}</div><div class="l2">${m.year || ''}</div></div>
+        <div class="acts"><button class="btn sm ${have.has(String(m.tmdb_id)) ? '' : 'pri'}" data-i="${i}" ${have.has(String(m.tmdb_id)) ? 'disabled' : ''}>${have.has(String(m.tmdb_id)) ? ic('check', 16) : ic('plus', 16)}</button></div></div>`).join('')
+        || '<p class="muted">No movies found.</p>';
+      $$('#mvres [data-i]').forEach((b) => b.onclick = () => {
+        const m = res[+b.dataset.i]; have.add(String(m.tmdb_id)); onPick(m);
+        b.disabled = true; b.classList.remove('pri'); b.innerHTML = ic('check', 16);
+      });
+    } catch (e) { $('#mvres').innerHTML = `<p class="err-t">${esc(e.message)}</p>`; }
+  }
+}
+
+/* ── Story order editor ───────────────────────────────── */
+function storyEntries(d) {
+  const n = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const out = [...(d.story_order || [])];
+  const has = (type, title) => out.some((e) => e.type === type && n(e.title) === n(title));
+  d.wishlist_shows.forEach((s) => { if (!has('show', s.title)) out.push({ type: 'show', title: s.title }); });
+  (d.wish_movies || []).forEach((m) => { if (!has('movie', m.title)) out.push({ type: 'movie', title: m.title, year: m.year }); });
+  return out;
+}
+function openStoryOrder(d, onDone) {
+  let list = storyEntries(d);
+  const draw = () => {
+    $('#so_list').innerHTML = list.map((e, i) => `<div class="row-item nowrap" style="background:var(--card)"><div class="ico-tile" style="width:38px;height:38px">${ic(e.type === 'movie' ? 'film' : 'tv', 18)}</div>
+      <div class="grow"><div class="l1" style="white-space:normal">${esc(e.title)}</div><div class="l2">${e.type === 'movie' ? `Movie${e.year ? ' · ' + e.year : ''}` : 'Show'}</div></div>
+      <div class="acts"><button class="icon-btn" data-mv="${i}:-1" ${i === 0 ? 'disabled' : ''}>${ic('up', 18)}</button>
+      <button class="icon-btn" data-mv="${i}:1" ${i === list.length - 1 ? 'disabled' : ''}>${ic('dn', 18)}</button></div></div>`).join('');
+    $$('#so_list [data-mv]').forEach((b) => b.onclick = () => {
+      const [i, dir] = b.dataset.mv.split(':').map(Number); const j = i + dir;
+      [list[i], list[j]] = [list[j], list[i]]; draw();
+    });
+  };
+  Sheet.open(`${sheetHead('Story order')}<div class="bd"><p class="muted" style="margin-top:0">Set the order things happen in the story. Episodes keep their own order within each show.</p>
+    <div id="so_list"></div></div><div class="ft"><button class="btn" data-close>Cancel</button><button class="btn pri" id="so_ok">${ic('check', 18)}Use this order</button></div>`);
+  draw();
+  $('#so_ok').onclick = () => { d.story_order = list; d.sort = 'story'; Sheet.close(); onDone(); };
+}
+function orderPicker(d) {
+  const multi = d.wishlist_shows.length + (d.wish_movies || []).length > 1 || d.include_movies;
+  if (!multi) return '';
+  return `<div class="field" style="margin-top:14px"><label>Order</label><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <span class="segctl" data-order><button data-v="story" class="${d.sort === 'story' ? 'on' : ''}">Story order</button>
+    <button data-v="airdate" class="${d.sort === 'airdate' ? 'on' : ''}">Release order</button></span>
+    ${d.sort === 'story' ? `<button class="btn xs" data-editstory>${ic('edit', 14)}Edit story order</button>` : ''}</div></div>`;
+}
+function bindOrderPicker(root, d, onChange) {
+  $$('[data-order] button', root).forEach((b) => b.onclick = () => {
+    if (b.dataset.v === 'story') { if (!(d.story_order || []).length) return openStoryOrder(d, onChange); d.sort = 'story'; }
+    else d.sort = 'airdate';
+    onChange();
+  });
+  $$('[data-editstory]', root).forEach((b) => b.onclick = () => openStoryOrder(d, onChange));
+}
+function movieChips(d) {
+  return (d.wish_movies || []).map((m, i) => `<span class="showchip"><span class="mini">${m.poster ? `<img src="${esc(m.poster)}" alt="">` : ''}</span>
+    ${esc(m.title)}${m.year ? ` <span class="muted" style="font-weight:500">${m.year}</span>` : ''}<button data-rmmovie="${i}" aria-label="Remove ${esc(m.title)}">${ic('x', 15)}</button></span>`).join('');
 }

@@ -1,6 +1,6 @@
 /* Home (ask + your playlists) and the review screen for a new playlist */
 'use strict';
-const EXAMPLES = ['Christmas episodes from Bob’s Burgers', 'Halloween episodes from The Simpsons and Futurama',
+const EXAMPLES = ['Christmas episodes from Bob’s Burgers', 'All things Lord of the Rings, in story order',
   'Every Thanksgiving episode in my library', 'Which shows have great Christmas episodes?'];
 const H = { resp: null, draft: null, items: [], prompt: '', timer: null };
 
@@ -34,8 +34,8 @@ Routes.home = async () => {
     if (wc.not_found) meta.push(`<span class="tag red">${wc.not_found} not found</span>`);
     if (r.season?.enabled && !r.in_season) meta.push('<span class="tag">Off season</span>');
     return `<a class="row-item link" href="#/p/${r.id}"><div class="ico-tile">${ic(r.output === 'collection' ? 'film' : 'playlist')}</div>
-      <div class="grow"><div class="l1">${esc(r.playlist_title)}</div><div class="l2">${r.scope === 'shows' && r.wishlist_shows?.length
-        ? esc(r.wishlist_shows.map((s) => s.title).join(', ')) : 'From your library'}</div><div class="l3">${meta.join('')}</div></div>
+      <div class="grow"><div class="l1">${esc(r.playlist_title)}</div><div class="l2">${r.scope === 'shows' && (r.wishlist_shows?.length || r.wish_movies?.length)
+        ? esc([...r.wishlist_shows.map((s) => s.title), ...(r.wish_movies || []).map((m) => m.title)].join(', ')) : 'From your library'}</div><div class="l3">${meta.join('')}</div></div>
       <span class="chev">${ic('right', 20)}</span></a>`;
   }).join('') || '<div class="empty" style="padding:24px">Your playlists will show up here.</div>';
 };
@@ -46,7 +46,8 @@ async function startAsk(prompt) {
   openReview(r);
 }
 function openReview(r) {
-  H.resp = r; H.draft = r.draft; H.items = r.items.map((i) => ({ ...i, checked: i.checked !== false && !(!r.sonarr && i.status === 'missing') }));
+  H.resp = r; H.draft = r.draft;
+  H.items = r.items.map((i) => ({ ...i, checked: i.checked !== false && !(i.status === 'missing' && !canGrab(i, r)) }));
   go('#/new');
 }
 async function presetSheet() {
@@ -69,7 +70,7 @@ Routes.new = async () => {
       ${H.prompt ? `<div class="muted" style="font-style:italic;margin-bottom:6px">“${esc(H.prompt)}”</div>` : ''}
       <div class="answer">${esc(r.answer || '')}<span class="tag src ${r.source === 'claude' ? 'acc' : ''}">${r.source === 'claude' ? ic('sparkles', 12) + 'Claude' : r.source === 'preset' ? 'Preset' : 'Basic'}</span></div>
       ${r.claude_error ? `<p class="hint err-t">Claude didn’t answer (${esc(r.claude_error)}), so the basic parser was used.</p>` : ''}
-      ${(r.resolved || []).filter((x) => !x.match).map((x) => `<p class="hint err-t">Couldn’t find a show called “${esc(x.query)}”.</p>`).join('')}
+      ${(r.resolved || []).filter((x) => !x.match).map((x) => `<p class="hint err-t">Couldn’t find a ${x.kind === 'movie' ? 'movie' : 'show'} called “${esc(x.query)}”.</p>`).join('')}
     </div>
     <div id="sugs"></div>
     <div class="card"><div class="field"><label>Playlist name</label><input class="input big-input" id="r_name" value="${esc(d.playlist_title)}"></div>
@@ -82,7 +83,8 @@ Routes.new = async () => {
   $('#r_name').oninput = (e) => { d.playlist_title = e.target.value; d.name = e.target.value; };
   $('#r_create').onclick = (e) => busy(e.currentTarget, createFromReview);
   renderSuggestions(); renderReviewShows(); renderReviewList();
-  customize({ d, host: $('#r_custbody'), ruleId: null, onChange: (f) => { if (LIST_FIELDS.has(f)) { renderReviewShows(); scheduleRefresh(); } } });
+  customize({ d, host: $('#r_custbody'), ruleId: null, onChange: (f) => {
+    if (LIST_FIELDS.has(f)) { renderReviewShows(); scheduleRefresh(); } else if (f === 'sort' || f === 'story_order') { renderReviewShows(); renderReviewList(); } } });
 };
 function renderSuggestions() {
   const s = H.resp.suggestions || [];
@@ -102,29 +104,35 @@ function renderSuggestions() {
 function renderReviewShows() {
   const d = H.draft;
   const kw = d.keywords.length ? `${d.keywords.slice(0, 5).map(esc).join(', ')}${d.keywords.length > 5 ? ` +${d.keywords.length - 5}` : ''}` : 'every episode';
-  $('#r_shows').innerHTML = `${d.scope === 'shows' ? showChips(d) : `<div class="showchips"><span class="showchip" style="padding:0 14px">${ic('server', 16)}Your whole library</span><button class="showchip add" data-addshow>${ic('plus', 16)}Pick shows instead</button></div>`}
+  $('#r_shows').innerHTML = `${d.scope === 'shows' ? showChips(d) : `<div class="showchips"><span class="showchip" style="padding:0 14px">${ic('server', 16)}Your whole library</span>${movieChips(d)}<button class="showchip add" data-addshow>${ic('plus', 16)}Show</button><button class="showchip add" data-addmovie>${ic('plus', 16)}Movie</button></div>`}
     <p class="hint" style="margin-top:10px">Matching ${kw}${d.months.length && d.month_mode !== 'off' ? ` · aired ${d.months.map((m) => MONTHS[m - 1]).join('/')}` : ''}${d.include_movies ? ' · plus movies' : ''}.
-      <button class="link" id="r_editmatch" style="color:var(--accent);font-weight:700">Edit</button></p>`;
+      <button class="link" id="r_editmatch" style="color:var(--accent);font-weight:700">Edit</button></p>${orderPicker(d)}`;
+  $$('#r_shows [data-rmmovie]').forEach((b) => b.onclick = () => { d.wish_movies.splice(+b.dataset.rmmovie, 1); renderReviewShows(); refreshDraft(); });
+  $$('#r_shows [data-addmovie]').forEach((b) => b.onclick = () => openMovieSearch((m) => { d.wish_movies = [...(d.wish_movies || []), m]; renderReviewShows(); scheduleRefresh(300); },
+    (d.wish_movies || []).map((m) => m.tmdb_id)));
+  bindOrderPicker($('#r_shows'), d, () => { renderReviewShows(); renderReviewList(); });
   $$('#r_shows [data-rmshow]').forEach((b) => b.onclick = () => { d.wishlist_shows.splice(+b.dataset.rmshow, 1); renderReviewShows(); refreshDraft(); });
   $$('#r_shows [data-addshow]').forEach((b) => b.onclick = () => openShowSearch((s) => { d.wishlist_shows.push(s); d.scope = 'shows'; renderReviewShows(); scheduleRefresh(300); }, d.wishlist_shows.map((s) => s.id)));
   $('#r_editmatch').onclick = () => { $('#r_cust').open = true; Cust.open.add('match'); renderCustomize(); $('#r_cust').scrollIntoView({ behavior: 'smooth' }); };
 }
 function renderReviewList() {
-  const s = localSummary(H.items), sonarrOk = H.resp.sonarr;
-  const missing = H.items.filter((i) => i.status === 'missing').length;
+  const s = localSummary(H.items), arr = { sonarr: H.resp.sonarr, radarr: H.resp.radarr };
+  const missEp = H.items.filter((i) => i.status === 'missing' && i.type !== 'movie').length;
+  const missMv = H.items.filter((i) => i.status === 'missing' && i.type === 'movie').length;
   $('#r_list').innerHTML = `${summaryStats(s, 'draft')}
-    ${missing && !sonarrOk ? notice('warn', 'alert', `${missing} episode${missing === 1 ? ' isn’t' : 's aren’t'} in your library. <a href="#/settings">Connect Sonarr</a> to grab them.`) : ''}
+    ${missEp && !arr.sonarr ? notice('warn', 'alert', `${missEp} episode${missEp === 1 ? ' isn’t' : 's aren’t'} in your library. <a href="#/settings">Connect Sonarr</a> to grab them.`) : ''}
+    ${missMv && !arr.radarr ? notice('warn', 'alert', `${missMv} movie${missMv === 1 ? ' isn’t' : 's aren’t'} in your library. <a href="#/settings">Connect Radarr</a> to grab them.`) : ''}
     ${(H.resp.errors || []).map((e) => notice('warn', 'alert', esc(e))).join('')}
     ${H.items.length ? `<div class="toolbar"><span class="hint" style="margin:0">Tap to include or leave out</span><span class="spacer"></span>
       <button class="chip-btn" id="r_all">${ic('check', 16)}All</button><button class="chip-btn" id="r_none">${ic('x', 16)}None</button></div>` : ''}
-    ${itemListHtml(H.items, 'draft', sonarrOk) || `<div class="empty"><div class="big">${ic('search', 32)}</div><h4>Nothing matched yet</h4>Try adding a show or changing the keywords.</div>`}`;
+    ${itemListHtml(H.items, 'draft', arr, H.draft) || `<div class="empty"><div class="big">${ic('search', 32)}</div><h4>Nothing matched yet</h4>Try adding a show or changing the keywords.</div>`}`;
   $$('#r_list .row-item.pick').forEach((row) => row.onclick = (e) => {
     if (e.target.closest('.acts')) return;
     const it = H.items.find((i) => i.key === row.dataset.k && i.kind === row.dataset.kind);
     if (!it || $('.cbox', row).disabled) return;
     it.checked = !it.checked; renderReviewList();
   });
-  $('#r_all')?.addEventListener('click', () => { H.items.forEach((i) => { if (sonarrOk || i.status !== 'missing') i.checked = true; }); renderReviewList(); });
+  $('#r_all')?.addEventListener('click', () => { H.items.forEach((i) => { if (i.status !== 'missing' || canGrab(i, arr)) i.checked = true; }); renderReviewList(); });
   $('#r_none')?.addEventListener('click', () => { H.items.forEach((i) => i.checked = false); renderReviewList(); });
   const n = s.episodes + s.movies;
   $('#r_create').innerHTML = `${ic('check', 18)}Create playlist${n ? ` · ${n}` : ''}`;
@@ -136,8 +144,8 @@ async function refreshDraft() {
   try {
     const off = new Set(H.items.filter((i) => !i.checked).map((i) => i.key));
     const r = await api('/api/draft/preview', { method: 'POST', body: { draft: H.draft } });
-    H.resp.sonarr = r.sonarr; H.resp.errors = r.errors;
-    H.items = r.items.map((i) => ({ ...i, checked: !off.has(i.key) && !(!r.sonarr && i.status === 'missing') }));
+    H.resp.sonarr = r.sonarr; H.resp.radarr = r.radarr; H.resp.errors = r.errors;
+    H.items = r.items.map((i) => ({ ...i, checked: !off.has(i.key) && !(i.status === 'missing' && !canGrab(i, r)) }));
   } catch (e) { toast(e.message, true); }
   if ($('#r_list')) renderReviewList();
 }

@@ -46,6 +46,8 @@ RULE_DEFAULTS = {
     "last_run": None,
     "scope": "library",              # library = search what you own; shows = the named shows (owned or not)
     "wishlist_shows": [],            # [{id (tvmaze), title, year, tvdb_id, poster}]
+    "wish_movies": [],               # [{tmdb_id, title, year, poster, release_date}]
+    "story_order": [],               # [{type: show|movie, title, year}] for sort == "story"
     "wish_ask": True,                # new matches wait for approval
     "wish_auto": False,              # send to Sonarr without asking (when ask is off)
     "wish_after": "keep",            # keep | delete  (after the season)
@@ -67,6 +69,11 @@ SETTINGS_DEFAULTS = {
     "sonarr_profile_id": None,
     "sonarr_root": "",
     "sonarr_tag": "playlistarr",
+    "radarr_url": "",
+    "radarr_api_key": "",
+    "radarr_profile_id": None,
+    "radarr_root": "",
+    "tmdb_api_key": "",
     "anthropic_api_key": "",
     "anthropic_model": "",
 }

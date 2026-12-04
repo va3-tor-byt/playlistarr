@@ -9,7 +9,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory
 
-from . import drafts, engine, nlp, notify, sonarr, store, tvmaze, updates, wishlist
+from . import drafts, engine, movies, nlp, notify, sonarr, store, tvmaze, updates, wishlist
 from .presets import PRESETS
 
 VERSION = updates.APP_VERSION
@@ -132,6 +132,7 @@ def status():
         secs = engine.media_sections(p)
         return jsonify(ok=True, server=p.friendlyName, version=VERSION, build=BUILD,
                        sonarr=sonarr.configured(), claude=bool(nlp.api_key()),
+                       radarr=movies.radarr_configured(), tmdb=bool(movies.tmdb_key()),
                        libraries=[{"title": s.title, "type": s.type} for s in secs])
     except Exception as e:  # noqa: BLE001
         engine.reset_connection()
@@ -166,7 +167,8 @@ EDITABLE = {"name", "playlist_title", "output", "description", "include_episodes
             "libraries", "only_shows", "keywords", "exclude_words", "fields", "months", "month_mode",
             "unwatched_only", "sort", "interleave_every", "limit_mode", "limit_value", "limit_pick",
             "include_owner", "users", "write_label", "extra", "exclude", "schedule_enabled", "cron",
-            "season", "wishlist_shows", "wish_ask", "wish_auto", "wish_after", "wish_packs", "scope"}
+            "season", "wishlist_shows", "wish_ask", "wish_auto", "wish_after", "wish_packs", "scope",
+            "wish_movies", "story_order"}
 
 
 def clean(b):
@@ -482,6 +484,14 @@ def public_settings():
     s["sonarr_has_key"] = bool(s.get("sonarr_api_key") or os.environ.get("SONARR_API_KEY"))
     s["sonarr_api_key"] = ""
     s["sonarr_env"] = bool(os.environ.get("SONARR_URL"))
+    s["radarr_has_key"] = bool(s.get("radarr_api_key") or os.environ.get("RADARR_API_KEY"))
+    s["radarr_api_key"] = ""
+    s["radarr_env"] = bool(os.environ.get("RADARR_URL"))
+    if os.environ.get("RADARR_URL"):
+        s["radarr_url"] = os.environ["RADARR_URL"]
+    s["tmdb_has_key"] = bool(s.get("tmdb_api_key") or os.environ.get("TMDB_API_KEY"))
+    s["tmdb_env"] = bool(os.environ.get("TMDB_API_KEY"))
+    s["tmdb_api_key"] = ""
     s["anthropic_has_key"] = bool(s.get("anthropic_api_key") or os.environ.get("ANTHROPIC_API_KEY"))
     s["anthropic_env"] = bool(os.environ.get("ANTHROPIC_API_KEY"))
     s["anthropic_api_key"] = ""
@@ -500,7 +510,7 @@ def get_settings():
 @app.put("/api/settings")
 def put_settings():
     b = body()
-    for k in ("sonarr_api_key", "anthropic_api_key"):
+    for k in ("sonarr_api_key", "anthropic_api_key", "radarr_api_key", "tmdb_api_key"):
         if not b.get(k):
             b.pop(k, None)   # blank = keep the saved key
         elif b[k] == "__clear__":
@@ -564,9 +574,9 @@ def ask():
         items, errors = drafts.preview(draft, server)
     suggestions = _verify_suggestions(plan, draft, server) if plan.get("intent") == "question" else []
     return jsonify(intent=plan.get("intent", "playlist"), answer=plan.get("answer", ""), source=source,
-                   claude_error=err, usage=plan.get("_usage"), draft=draft, items=items,
+                   claude_error=err, usage=plan.get("_usage"), draft=draft, items=drafts.public(items),
                    summary=drafts.summarize(items), resolved=resolved, errors=errors, suggestions=suggestions,
-                   sonarr=sonarr.configured())
+                   sonarr=sonarr.configured(), radarr=movies.radarr_configured())
 
 
 @app.post("/api/draft/preview")
@@ -579,7 +589,8 @@ def draft_preview():
         items, errors = drafts.new_items_for(rule, draft, server)
     else:
         items, errors = drafts.preview(draft, server)
-    return jsonify(items=items, summary=drafts.summarize(items), errors=errors, sonarr=sonarr.configured())
+    return jsonify(items=drafts.public(items), summary=drafts.summarize(items), errors=errors, sonarr=sonarr.configured(),
+                   radarr=movies.radarr_configured())
 
 
 @app.post("/api/draft/preset")
@@ -589,9 +600,9 @@ def draft_preset():
         abort(404, "Unknown preset")
     draft, _ = drafts.build_draft(plan)
     items, errors = drafts.preview(draft, engine.plex())
-    return jsonify(intent="playlist", answer=plan["answer"], source="preset", draft=draft, items=items,
+    return jsonify(intent="playlist", answer=plan["answer"], source="preset", draft=draft, items=drafts.public(items),
                    summary=drafts.summarize(items), resolved=[], errors=errors, suggestions=[],
-                   sonarr=sonarr.configured())
+                   sonarr=sonarr.configured(), radarr=movies.radarr_configured())
 
 
 @app.post("/api/drafts/create")
@@ -611,7 +622,7 @@ def draft_create():
 def rule_items(rule_id):
     rule = need_rule(rule_id)
     items = drafts.rule_items(rule, engine.plex())
-    return jsonify(items=items, summary=drafts.summarize(items), sonarr=sonarr.configured())
+    return jsonify(items=items, summary=drafts.summarize(items), sonarr=sonarr.configured(), radarr=movies.radarr_configured())
 
 
 @app.post("/api/rules/<rule_id>/items/toggle")
@@ -647,6 +658,31 @@ def sonarr_test():
         return jsonify(ok=True, version=st.get("version"), profiles=son.profiles(), roots=son.root_folders())
     except sonarr.SonarrError as e:
         return jsonify(ok=False, error=str(e))
+
+
+@app.post("/api/radarr/test")
+def radarr_test():
+    b = body()
+    url, key = movies.radarr_config()
+    url = (b.get("url") or url or "").rstrip("/")
+    key = b.get("key") or key
+    try:
+        rad = movies.Radarr(url, key)
+        st = rad.status()
+        return jsonify(ok=True, version=st.get("version"), profiles=rad.profiles(), roots=rad.root_folders())
+    except movies.RadarrError as e:
+        return jsonify(ok=False, error=str(e))
+
+
+@app.get("/api/movies/search")
+def movie_search():
+    q = request.args.get("q", "").strip()
+    if len(q) < 2:
+        return jsonify([])
+    try:
+        return jsonify(movies.search(q))
+    except Exception as e:  # noqa: BLE001
+        abort(502, f"Movie search failed: {e}")
 
 
 @app.get("/api/tvmaze/search")

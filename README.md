@@ -3,12 +3,13 @@
 <h1 align="center">Playlistarr</h1>
 <p align="center">Rule-based Plex playlists and collections, with a friendly web UI.</p>
 
-Tell Playlistarr what you want to watch, e.g. **"Christmas episodes from Bob's Burgers"**. It shows one list: episodes already **in your library**, and the ones it **will grab** through Sonarr, one episode at a time instead of whole seasons. Untick anything you don't want, create the playlist, and it fills in as downloads arrive.
+Tell Playlistarr what you want to watch, e.g. **"Christmas episodes from Bob's Burgers"** or **"all things Lord of the Rings, in story order"**. It shows one list: episodes and movies already **in your library**, and the ones it **will grab**, episodes through Sonarr (one at a time, not whole seasons) and movies through Radarr. Untick anything you don't want, create the playlist, and it fills in as downloads arrive.
 
 ## How it works
 
 1. **Ask** in plain English on the Home screen:
    - *"Halloween episodes from The Simpsons and Futurama"*
+   - *"All things LOTR"* (the series plus every Middle-earth film, in story or release order)
    - *"Every Thanksgiving episode in my library"*
    - *"Which shows have great Christmas episodes?"* (suggests real shows, checked against TVmaze)
 2. **Review** one list grouped by show. Each item is marked *In library* or *Will grab*. Tick or untick, rename, add shows, or open **Customize**.
@@ -20,10 +21,12 @@ With an Anthropic API key (Settings → Claude), requests are understood by Clau
 ## Features
 
 - **Prompt-first** creation with full manual control under **Customize**: keywords, never-match words, air months, movies, libraries, who gets it, schedule/season, output and order.
+- **Movies too**: Claude names the films that fit (and whole franchises with an optional TMDB key). Each is checked on TMDB/Radarr, then marked in library or grabbed by Radarr. Movies are on by default; untick what you don't want.
+- **Story or release order**: for universes with prequels, Claude suggests the in-story order and you can rearrange it.
 - **One list for owned and missing episodes.** Sonarr adds missing shows with nothing monitored, no new seasons and a `playlistarr` tag, then grabs only the episodes you ticked. Optional **season-pack fallback** keeps the episode you wanted and deletes the rest. **After the season** you can keep the files or have them deleted.
 - **Episode matching** between TVmaze, Sonarr and Plex by number, air date and title. Anything unclear is flagged, never guessed.
 - **Whole-library playlists** too, plus holiday presets (Christmas, Halloween, Thanksgiving, Valentine's, New Year's, Easter) with seasonal auto-removal.
-- **Per-user playlists** for Plex Home users and friends, **collections** for movies, **labels** written back to Plex, custom **poster/description**.
+- **Per-user playlists** for Plex Home users and friends, **labels** written back to Plex, custom **poster/description**.
 - **Downloads** tab: everything being grabbed, retries, and run history. **Alerts** to Discord, Home Assistant or any webhook.
 - **Phone and desktop**: bottom tabs on phones, a sidebar on wide screens, installable to your home screen. An **update banner** appears when a new build is out.
 
@@ -81,6 +84,8 @@ services:
 | `TZ` | Timezone that schedules and seasons use |
 | `APP_PASSWORD` | Optional browser login (any username) |
 | `SONARR_URL`, `SONARR_API_KEY` | Optional; Sonarr can also be set in the app |
+| `RADARR_URL`, `RADARR_API_KEY` | Optional; Radarr can also be set in the app |
+| `TMDB_API_KEY` | Optional; complete film series and movie checks (same key as Pocketarr) |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Optional; Claude for plain-English requests (default model `claude-haiku-5-5`) |
 | `LOG_LEVEL` | `INFO` (default) or `DEBUG` |
 
@@ -89,7 +94,8 @@ services:
 ## Setup for grabbing episodes
 
 1. **Settings → Sonarr**: enter the Sonarr address (e.g. `http://192.168.1.10:8989`) and API key (Sonarr → Settings → General), then **Test connection**. Pick the quality profile and root folder for shows Playlistarr adds.
-2. Optional: **Settings → Claude**: paste an Anthropic API key for smarter requests.
+2. **Settings → Radarr**: the same for movies. A 1080p profile is a sensible default.
+3. Optional: **Settings → Claude** (Anthropic API key) for smarter requests, and **Settings → TMDB** for complete film series.
 
 Download status is checked every 10 minutes. When an episode reaches Plex, the playlist is rebuilt and an alert is sent.
 
@@ -110,6 +116,7 @@ pip install -r requirements.txt
 python tests/test_mock.py                     # end-to-end tests against a fake Plex server
 python tests/test_wishlist.py                 # grabbing episodes with fake TVmaze + Sonarr
 python tests/test_ask.py                      # prompt → review → playlist, with a fake Claude
+python tests/test_movies.py                   # movies: TMDB + Radarr fakes, story/release order
 DATA_DIR=./data PLEX_URL=... PLEX_TOKEN=... flask --app playlistarr.app run -p 8585
 ```
 

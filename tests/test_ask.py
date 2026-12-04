@@ -33,7 +33,8 @@ check("title uses the real show name", r["draft"]["playlist_title"].startswith("
 check("scope is the named show", r["draft"]["scope"] == "shows")
 st = {i["title"]: i["status"] for i in r["items"]}
 check("one list: missing episodes marked", st.get("Christmas in the Car") == "missing" and "A River Runs Through Bob" not in st, st)
-check("summary counts to-grab", r["summary"]["to_grab"] == len(r["items"]) and r["summary"]["in_library"] == 0, r["summary"])
+check("summary counts to-grab", r["summary"]["to_grab"] == sum(1 for i in r["items"] if i["status"] == "missing"), r["summary"])
+check("movies on by default (library movie matched)", r["draft"]["include_movies"] and "Home Alone" in st, st)
 check("nothing saved yet", not [x for x in store.load_rules() if x["name"].startswith("Bob")])
 
 # Library scope
@@ -136,7 +137,7 @@ check("empty prompt rejected", c.post("/api/ask", json={"prompt": " "}).status_c
 check("create needs a title", c.post("/api/drafts/create", json={"draft": {**r1["draft"], "playlist_title": ""}}).status_code == 400)
 d2 = {**r1["draft"], "wishlist_shows": []}
 pv = c.post("/api/draft/preview", json={"draft": d2}).json
-check("preview recalculates after removing shows", pv["summary"]["total"] == 0)
+check("preview recalculates after removing shows", pv["summary"]["episodes"] == 0, pv["summary"])
 
 A.scheduler.shutdown(wait=False)
 print(f"\n{len(fails)} failed" if fails else "\nAll ask tests passed")

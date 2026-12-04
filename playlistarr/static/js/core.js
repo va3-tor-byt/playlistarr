@@ -135,6 +135,7 @@ function go(hash) { if (location.hash !== hash) location.hash = hash; else route
 function parseHash() { return (location.hash.replace(/^#\/?/, '') || 'home').split('/'); }
 async function route() {
   const [name, ...rest] = parseHash();
+  if (Sheet.isOpen()) { Sheet.onClose = null; Sheet.close(); }
   const fn = Routes[name] || Routes.home;
   Nav.mark(name in Routes ? name : 'home');
   window.scrollTo(0, 0);

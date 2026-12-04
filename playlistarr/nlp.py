@@ -46,7 +46,18 @@ PLAN_TOOL = {
                               "description": "Words that cause false matches and should be ignored."},
             "months": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 12},
                        "description": "Months such episodes usually air in (e.g. [12] for Christmas). Empty if not seasonal."},
-            "include_movies": {"type": "boolean", "description": "True if they also want movies from their library."},
+            "movies": {"type": "array", "description": "Specific movies that belong in this playlist (official title + year). "
+                                                        "For a franchise or universe, list its films. Empty if movies don't fit the request.",
+                       "items": {"type": "object", "properties": {"title": {"type": "string"}, "year": {"type": "integer"}},
+                                 "required": ["title"]}},
+            "franchise": {"type": "string", "description": "TMDB collection name if the request is a film franchise, e.g. 'The Lord of the Rings Collection'. Empty otherwise."},
+            "include_movies": {"type": "boolean", "description": "Also match movies in their library by keyword. Default true; false only when they clearly want episodes only."},
+            "order": {"type": "string", "enum": ["release", "story"],
+                      "description": "'story' when there is a meaningful in-universe chronology that differs from release order (prequels etc.); otherwise 'release'."},
+            "story_order": {"type": "array", "description": "When order is 'story': every show and movie in in-universe chronological order.",
+                            "items": {"type": "object", "properties": {"type": {"type": "string", "enum": ["show", "movie"]},
+                                                                       "title": {"type": "string"}, "year": {"type": "integer"}},
+                                      "required": ["type", "title"]}},
             "season": {"type": "object", "description": "For holiday playlists, when the playlist should exist (MM-DD).",
                        "properties": {"start": {"type": "string"}, "end": {"type": "string"}}},
             "answer": {"type": "string", "description": "For questions: a short, friendly answer (1-3 sentences). Otherwise a one-line summary of what you understood."},
@@ -66,6 +77,11 @@ Read the request and call plan_playlist once.
 - Use `months` for seasonal themes, and `season` start/end dates for holidays (e.g. Christmas 11-15 to 01-07).
 - If the user asks which shows have such episodes, set intent to "question", answer briefly and list `suggested_shows`. Only suggest real, well-known shows.
 - If they mean everything they own, use scope "library" and leave `shows` empty.
+- Movies are welcome by default: list specific films in `movies` (and `franchise` for film series) whenever films fit the request
+  (e.g. "all things lotr" -> the Rings of Power series plus the Lord of the Rings and Hobbit films). Missing shows and movies can be downloaded.
+- For universes with prequels, set order "story" and give `story_order` covering every show and movie.
+- `answer` must describe exactly what you chose: name the shows and movies. Don't say "from your library" when specific shows or movies are named,
+  because anything not owned will be downloaded.
 The user's library shows are listed for context; prefer those exact titles when they match."""
 
 
@@ -152,7 +168,8 @@ def parse_basic(prompt):
               if not question else "Add a Claude API key in Settings to get show suggestions.")
     return {"intent": "question" if question else "playlist", "title": title, "shows": shows, "scope": scope,
             "keywords": keywords, "exclude_words": exclude, "months": months, "season": season,
-            "include_movies": "movie" in low, "answer": answer, "suggested_shows": [], "_basic": True}
+            "include_movies": True, "movies": [], "franchise": "", "order": "release", "story_order": [],
+            "answer": answer, "suggested_shows": [], "_basic": True}
 
 
 # ── Resolve shows on TVmaze ────────────────────────────────────────

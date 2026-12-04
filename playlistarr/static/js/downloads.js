@@ -28,16 +28,16 @@ async function drawQueue() {
   const groups = { active: ['new', 'grabbing', 'downloading', 'arriving'], miss: ['not_found'], done: ['in_library'] };
   const shown = all.filter((i) => groups[DL.filter].includes(i.status));
   const c = (k) => all.filter((i) => groups[k].includes(i.status)).length;
-  body.innerHTML = `${!data.sonarr ? notice('warn', 'alert', 'Sonarr isn’t connected, so nothing can be grabbed yet. <a href="#/settings">Connect Sonarr</a>') : ''}
+  body.innerHTML = `${!data.sonarr && !App.status.radarr ? notice('warn', 'alert', 'Sonarr and Radarr aren’t connected, so nothing can be grabbed yet. <a href="#/settings">Connect them</a>') : ''}
     <div class="toolbar"><div class="pills">
       <button class="pillopt ${DL.filter === 'active' ? 'on' : ''}" data-f="active">Active · ${c('active')}</button>
       <button class="pillopt ${DL.filter === 'miss' ? 'on' : ''}" data-f="miss">Not found · ${c('miss')}</button>
       <button class="pillopt ${DL.filter === 'done' ? 'on' : ''}" data-f="done">In library · ${c('done')}</button></div></div>
     ${shown.length ? '' : `<div class="empty"><div class="big">${ic('download', 32)}</div><h4>${DL.filter === 'active' ? 'Nothing downloading' : 'Nothing here'}</h4>
-      Episodes you ask for that aren’t in your library show up here while Sonarr grabs them.</div>`}
+      Episodes and movies you ask for that aren’t in your library show up here while Sonarr or Radarr grab them.</div>`}
     <div class="list" style="margin-top:12px">${shown.map((i) => `<div class="row-item" data-rule="${i.rule_id}" data-key="${esc(i.key)}">
       ${thumb(i.image || i.poster, i.image ? '' : 'poster')}
-      <div class="grow"><div class="l1">${esc(i.title || 'Untitled')}</div><div class="l2">${esc(i.show)} · ${itemSub(i)}</div>
+      <div class="grow"><div class="l1">${esc(i.title || 'Untitled')}</div><div class="l2">${itemSub(i, true)}</div>
         <div class="l3">${statusTag(i)}<a class="tag" href="#/p/${i.rule_id}">${ic('playlist', 12)}${esc(i.playlist)}</a></div>
         ${i.status === 'downloading' ? `<div class="bar"><i style="width:${i.progress || 0}%"></i></div>` : ''}
         ${i.note ? `<div class="l2" style="white-space:normal">${esc(i.note)}</div>` : ''}</div>

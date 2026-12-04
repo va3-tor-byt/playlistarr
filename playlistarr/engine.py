@@ -286,8 +286,34 @@ def _ep_order(o):
     return (getattr(o, "parentIndex", 0) or 0, getattr(o, "index", 0) or 0)
 
 
+def _snorm(s):
+    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+
+
+def story_index(rule):
+    """Map an item to its position in the rule's story order (unknown → after everything)."""
+    entries = rule.get("story_order") or []
+
+    def idx(o):
+        if is_movie(o):
+            t, y = _snorm(o.title), int(o.year or 0)
+            for n, e in enumerate(entries):
+                if e.get("type") == "movie" and _snorm(e.get("title")) == t and (not e.get("year") or not y or abs(int(e["year"]) - y) <= 1):
+                    return n
+        else:
+            t = _snorm(o.grandparentTitle)
+            for n, e in enumerate(entries):
+                if e.get("type") == "show" and (_snorm(e.get("title")) == t or (len(t) > 5 and t in _snorm(e.get("title")))):
+                    return n
+        return len(entries)
+    return idx
+
+
 def sort_items(items, rule):
     mode = rule.get("sort", "show_airdate")
+    if mode == "story":
+        idx = story_index(rule)
+        return sorted(items, key=lambda o: (idx(o), _date(o), _ep_order(o)))
     by_group = lambda o: (_group(o), _date(o), _ep_order(o))  # noqa: E731
     by_date = lambda o: (_date(o), _group(o), _ep_order(o))   # noqa: E731
     if mode == "random":

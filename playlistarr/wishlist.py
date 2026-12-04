@@ -5,6 +5,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
+from . import movies as movies_mod
 from . import sonarr as sonarr_mod
 from . import store, tvmaze
 
@@ -148,7 +149,7 @@ def collect(rule, server):
             m = match(rule, ep, kw, ex)
             if not m:
                 continue
-            d = {"key": f"{show['id']}:{ep['tvmaze_id']}", "show": show["title"], "show_id": show["id"],
+            d = {"key": f"{show['id']}:{ep['tvmaze_id']}", "type": "episode", "show": show["title"], "show_id": show["id"],
                  "tvdb_id": show.get("tvdb_id"), "poster": show.get("poster"), "season": ep["season"],
                  "episode": ep["episode"], "title": ep["title"], "airdate": ep["airdate"],
                  "summary": ep["summary"][:300], "image": ep.get("image"), "reason": m[0], "detail": m[1],
@@ -156,6 +157,18 @@ def collect(rule, server):
             pc = find_episode(in_plex, d) if in_plex else None
             d["plex"] = _plex_ref(pc) if pc else None
             out.append(d)
+    for mv in rule.get("wish_movies", []):
+        try:
+            pm = movies_mod.plex_movie(server, mv)
+        except Exception as e:  # noqa: BLE001
+            log.warning("plex movie lookup failed for %s: %s", mv.get("title"), e)
+            pm = None
+        out.append({"key": f"m:{mv['tmdb_id']}", "type": "movie", "tmdb_id": mv["tmdb_id"], "title": mv["title"],
+                    "year": mv.get("year"), "show": None, "show_id": None, "season": None, "episode": None,
+                    "airdate": mv.get("release_date") or (f"{mv['year']}-01-01" if mv.get("year") else None),
+                    "summary": "", "image": mv.get("poster"), "poster": mv.get("poster"), "reason": "named",
+                    "detail": "", "special": False,
+                    "plex": {"type": "movie", "title": pm.title, "year": pm.year or 0} if pm else None})
     return out, errors
 
 
@@ -191,7 +204,7 @@ def scan(rule, server, approve_new=False):
                 del items[key]
         summary["pending"] = sum(1 for i in items.values() if i["state"] == "pending")
         store.save_wishlist(w)
-        if any(i["state"] == "queued" for i in items.values()) and sonarr_mod.configured():
+        if any(i["state"] == "queued" for i in items.values()):
             summary["requested"] = process_queue(rule["id"])
     return summary
 
@@ -252,15 +265,89 @@ def _series_episodes(son, series_id, wait=True):
     return eps
 
 
+def _radarr():
+    return movies_mod.client()
+
+
+def _process_movies(queued):
+    if not movies_mod.radarr_configured():
+        for i in queued:
+            i["note"] = "Radarr isn't set up yet. Add it in Settings to grab movies."
+        return 0
+    started = 0
+    try:
+        rad = _radarr()
+        s = store.load_settings()
+        ids = []
+        for i in queued:
+            m = rad.movie_by_tmdb(i["tmdb_id"])
+            if m is None:
+                profile = s.get("radarr_profile_id") or (rad.profiles() or [{"id": 1}])[0]["id"]
+                root = s.get("radarr_root") or (rad.root_folders() or [{"path": ""}])[0]["path"]
+                if not root:
+                    raise movies_mod.RadarrError("Radarr has no root folder set up")
+                m = rad.add(i["tmdb_id"], profile, root, rad.ensure_tag(s.get("sonarr_tag") or "playlistarr"))
+            elif not m.get("monitored"):
+                m = rad.set_monitored(m, True)
+            i.update(radarr_movie_id=m["id"], note=None, updated=now())
+            if m.get("hasFile"):
+                i["state"] = "downloaded"
+            else:
+                ids.append(m["id"])
+        if ids:
+            cmd = rad.search(ids)
+            for i in queued:
+                if i.get("radarr_movie_id") in ids:
+                    i.update(state="searching", cmd_id=cmd, searched_at=now(), fetched=True)
+                    started += 1
+    except movies_mod.RadarrError as e:
+        for i in queued:
+            i.update(note=str(e), updated=now())
+    return started
+
+
+def _refresh_movies(items, server, rules, gained):
+    if not items or not movies_mod.radarr_configured():
+        return
+    rad = _radarr()
+    queue = rad.queue()
+    for rid, i in items:
+        try:
+            m = rad.movie(i["radarr_movie_id"])
+        except movies_mod.RadarrError:
+            i.update(state="error", note="Movie disappeared from Radarr")
+            continue
+        if m.get("hasFile"):
+            i["state"] = "downloaded"
+            i.pop("progress", None)
+            pm = movies_mod.plex_movie(server, {"tmdb_id": i["tmdb_id"], "title": i["title"], "year": i.get("year")}) if server else None
+            if pm is not None:
+                i.update(state="available", plex={"type": "movie", "title": pm.title, "year": pm.year or 0}, updated=now())
+                gained.add(rid)
+        elif m["id"] in queue:
+            i.update(state="downloading", progress=queue[m["id"]]["progress"])
+        elif i["state"] == "searching" and rad.command_status(i.get("cmd_id")) in ("completed", "failed"):
+            i.update(state="not_found", updated=now())
+        elif i["state"] == "downloading":
+            i.update(state="not_found", updated=now(), note="Download finished but Radarr didn't import it")
+
+
 def process_queue(rule_id):
     """Send every 'queued' item of a rule to Sonarr. Returns how many searches were started."""
     started = 0
     with lock:
         w = store.load_wishlist()
         items = w["rules"].get(rule_id, {})
-        queued = [i for i in items.values() if i["state"] == "queued"]
+        queued = [i for i in items.values() if i["state"] == "queued" and i.get("type") != "movie"]
+        qmovies = [i for i in items.values() if i["state"] == "queued" and i.get("type") == "movie"]
+        if qmovies:
+            started += _process_movies(qmovies)
         if not queued:
-            return 0
+            store.save_wishlist(w)
+            return started
+        if not sonarr_mod.configured():
+            store.save_wishlist(w)
+            return started
         try:
             son = _client()
         except sonarr_mod.SonarrError as e:
@@ -316,17 +403,38 @@ def _wanted_episode_ids(w):
 
 
 def refresh(server=None):
-    """Update download states from Sonarr; returns rule ids that gained items in Plex."""
-    if not sonarr_mod.configured():
+    """Update download states from Sonarr/Radarr; returns rule ids that gained items in Plex."""
+    if not sonarr_mod.configured() and not movies_mod.radarr_configured():
         return set()
+    gained = _refresh(server)
+    w = store.load_wishlist()
+    for rid, items in w["rules"].items():  # retry anything still waiting to be sent
+        if any(i["state"] == "queued" for i in items.values()):
+            process_queue(rid)
+    return gained
+
+
+def _refresh(server):
     gained = set()
     with lock:
         w = store.load_wishlist()
-        active = [(rid, i) for rid, items in w["rules"].items() for i in items.values()
-                  if i["state"] in ("searching", "downloading", "downloaded", "pack")]
-        # retry queued items that were waiting for Sonarr to load the series
-        waiting = [rid for rid, items in w["rules"].items() if any(i["state"] == "queued" for i in items.values())]
-        if not active and not w["packs"] and not waiting:
+        allactive = [(rid, i) for rid, items in w["rules"].items() for i in items.values()
+                     if i["state"] in ("searching", "downloading", "downloaded", "pack")]
+        rules = {r["id"]: r for r in store.load_rules()}
+        mactive = [(rid, i) for rid, i in allactive if i.get("type") == "movie" and i.get("radarr_movie_id")]
+        try:
+            _refresh_movies(mactive, server, rules, gained)
+        except movies_mod.RadarrError as e:
+            log.warning("radarr refresh failed: %s", e)
+        active = [(rid, i) for rid, i in allactive if i.get("type") != "movie"]
+        if not sonarr_mod.configured():
+            store.save_wishlist(w)
+            active = []
+        if not active and not w["packs"]:
+            store.save_wishlist(w)
+            return gained
+        if not sonarr_mod.configured():
+            store.save_wishlist(w)
             return gained
         son = _client()
         queue = son.queue()
@@ -337,7 +445,6 @@ def refresh(server=None):
                 eps_cache[series_id] = {e["id"]: e for e in son.episodes(series_id)}
             return eps_cache[series_id]
 
-        rules = {r["id"]: r for r in store.load_rules()}
         plex_cache = {}
         for rid, i in active:
             ep = eps_for(i["sonarr_series_id"]).get(i.get("sonarr_ep_id"))
@@ -370,8 +477,6 @@ def refresh(server=None):
                 i.update(state="not_found", updated=now(), note="Download finished but Sonarr didn't import it")
         _process_packs(son, w, queue)
         store.save_wishlist(w)
-    for rid in waiting:
-        process_queue(rid)
     return gained
 
 
@@ -453,6 +558,17 @@ def act(rule, keys, action):
 
 
 def _remove_file(w, i, son=None):
+    if i.get("type") == "movie":
+        if not (i.get("fetched") and i.get("radarr_movie_id")):
+            return False
+        rad = _radarr()
+        m = rad.movie(i["radarr_movie_id"])
+        if m.get("hasFile") and (m.get("movieFile") or {}).get("id"):
+            rad.delete_file(m["movieFile"]["id"])
+        rad.set_monitored(m, False)
+        i.update(state="removed", fetched=False, updated=now())
+        i.pop("plex", None)
+        return True
     if not (i.get("fetched") and i.get("sonarr_ep_id")):
         return False
     son = son or _client()
@@ -468,20 +584,24 @@ def _remove_file(w, i, son=None):
 
 def after_season(rule, other_rules_in_season):
     """Off-season: delete files Playlistarr fetched, unless another in-season rule still wants them."""
-    if rule.get("wish_after") != "delete" or not sonarr_mod.configured():
+    if rule.get("wish_after") != "delete" or not (sonarr_mod.configured() or movies_mod.radarr_configured()):
         return 0
     removed = 0
     with lock:
         w = store.load_wishlist()
-        keep = {i.get("sonarr_ep_id") for r in other_rules_in_season
-                for i in w["rules"].get(r["id"], {}).values() if i.get("sonarr_ep_id")}
-        son = _client()
+        others = [i for r in other_rules_in_season for i in w["rules"].get(r["id"], {}).values()]
+        keep = {("e", i.get("sonarr_ep_id")) for i in others if i.get("sonarr_ep_id")} | \
+               {("m", i.get("radarr_movie_id")) for i in others if i.get("radarr_movie_id")}
+        son = _client() if sonarr_mod.configured() else None
         for i in w["rules"].get(rule["id"], {}).values():
-            if i["state"] in ("available", "downloaded") and i.get("fetched") and i.get("sonarr_ep_id") not in keep:
+            ident = ("m", i.get("radarr_movie_id")) if i.get("type") == "movie" else ("e", i.get("sonarr_ep_id"))
+            if i["state"] in ("available", "downloaded") and i.get("fetched") and ident not in keep:
+                if i.get("type") != "movie" and son is None:
+                    continue
                 try:
                     if _remove_file(w, i, son):
                         removed += 1
-                except sonarr_mod.SonarrError as e:
+                except (sonarr_mod.SonarrError, movies_mod.RadarrError) as e:
                     i["note"] = str(e)
         store.save_wishlist(w)
     return removed
@@ -493,7 +613,7 @@ def items_for(rule_id):
     out = list(w["rules"].get(rule_id, {}).values())
     order = {"pending": 0, "not_found": 1, "unmatched": 1, "error": 1, "downloading": 2, "searching": 2, "pack": 2,
              "queued": 2, "downloaded": 3, "wanted": 4, "available": 5, "skipped": 6, "removed": 7}
-    out.sort(key=lambda i: (order.get(i["state"], 9), i["show"].lower(), i.get("airdate") or ""))
+    out.sort(key=lambda i: (order.get(i["state"], 9), (i.get("show") or i.get("title") or "").lower(), i.get("airdate") or ""))
     for i in out:
         i["label"] = LABELS.get(i["state"], i["state"])
     return out

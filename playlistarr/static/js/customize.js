@@ -2,14 +2,14 @@
 'use strict';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const FIELDS = [['title', 'Title'], ['summary', 'Description'], ['genre', 'Genre'], ['collection', 'Collection'], ['label', 'Label']];
-const SORTS = [['show_airdate', 'By show, then air date'], ['airdate', 'By air date'], ['episodes_first', 'Episodes, then movies'],
+const SORTS = [['story', 'Story order'], ['airdate', 'Release order'], ['show_airdate', 'By show, then air date'], ['episodes_first', 'Episodes, then movies'],
   ['movies_first', 'Movies, then episodes'], ['interleave', 'Mix in a movie every few episodes'], ['random', 'Shuffle']];
 const CRONS = [['0 4 * * *', 'Daily at 4 am'], ['0 4 * 11,12 *', 'Daily at 4 am, Nov–Dec'], ['0 4 * * 0', 'Sundays at 4 am'], ['0 * * * *', 'Every hour']];
 const EDITABLE = ['name', 'playlist_title', 'output', 'description', 'include_episodes', 'include_movies', 'libraries', 'only_shows',
   'keywords', 'exclude_words', 'fields', 'months', 'month_mode', 'unwatched_only', 'sort', 'interleave_every', 'limit_mode', 'limit_value',
   'limit_pick', 'include_owner', 'users', 'write_label', 'schedule_enabled', 'cron', 'season', 'scope',
-  'wishlist_shows', 'wish_ask', 'wish_auto', 'wish_after', 'wish_packs'];
-const LIST_FIELDS = new Set(['scope', 'wishlist_shows', 'keywords', 'exclude_words', 'fields', 'months', 'month_mode', 'include_movies',
+  'wishlist_shows', 'wish_ask', 'wish_auto', 'wish_after', 'wish_packs', 'wish_movies', 'story_order'];
+const LIST_FIELDS = new Set(['scope', 'wishlist_shows', 'wish_movies', 'keywords', 'exclude_words', 'fields', 'months', 'month_mode', 'include_movies',
   'include_episodes', 'libraries', 'only_shows', 'unwatched_only']);
 
 const Cust = { ctx: null, open: new Set(['shows']) };
@@ -49,7 +49,8 @@ function step(id, icon, title, sub, body) {
 function showChips(d) {
   return `<div class="showchips">${d.wishlist_shows.map((s, i) => `<span class="showchip"><span class="mini">${s.poster ? `<img src="${esc(s.poster)}" alt="">` : ''}</span>
     ${esc(s.title)}<button data-rmshow="${i}" aria-label="Remove ${esc(s.title)}">${ic('x', 15)}</button></span>`).join('')}
-    <button class="showchip add" data-addshow>${ic('plus', 16)}Add show</button></div>`;
+    ${movieChips(d)}
+    <button class="showchip add" data-addshow>${ic('plus', 16)}Show</button><button class="showchip add" data-addmovie>${ic('plus', 16)}Movie</button></div>`;
 }
 
 function renderCustomize() {
@@ -59,11 +60,12 @@ function renderCustomize() {
   const users = App.users || [];
   const whoSub = isCol ? 'Shared library collection' : [d.include_owner ? 'You' : null, ...d.users.map((id) => users.find((u) => u.id === id)?.name || 'user')].filter(Boolean).join(', ') || 'Nobody yet';
   host.innerHTML = `
-  ${step('shows', 'tv', 'Shows', named ? (d.wishlist_shows.map((s) => s.title).join(', ') || 'None yet') : 'Everything in your library', `
-    <div><span class="segctl" id="c_scope"><button data-v="shows" class="${named ? 'on' : ''}">Specific shows</button><button data-v="library" class="${!named ? 'on' : ''}">My whole library</button></span></div>
-    ${named ? `${showChips(d)}<p class="hint">Owned or not. Episodes you don’t have are grabbed through Sonarr.</p>`
-      : '<p class="hint">Searches every show you own. Nothing is downloaded.</p>'}
-    ${sw('c_movies', 'Also include movies from my library', d.include_movies, 'Matched with the same keywords')}`)}
+  ${step('shows', 'tv', 'Shows & movies', named ? ([...d.wishlist_shows.map((s) => s.title), ...(d.wish_movies || []).map((m) => m.title)].join(', ') || 'None yet') : 'Everything in your library', `
+    <div><span class="segctl" id="c_scope"><button data-v="shows" class="${named ? 'on' : ''}">Specific titles</button><button data-v="library" class="${!named ? 'on' : ''}">My whole library</button></span></div>
+    ${named ? `${showChips(d)}<p class="hint">Owned or not. Episodes you don’t have are grabbed through Sonarr, movies through Radarr.</p>`
+      : `<div class="showchips">${movieChips(d)}<button class="showchip add" data-addmovie>${ic('plus', 16)}Movie</button></div><p class="hint">Searches every show you own by keyword.</p>`}
+    ${sw('c_movies', 'Also match movies in my library', d.include_movies, 'Uses the same keywords')}
+    ${orderPicker(d)}`)}
 
   ${step('match', 'sparkles', 'Matching', d.keywords.length ? `${d.keywords.slice(0, 4).join(', ')}${d.keywords.length > 4 ? ` +${d.keywords.length - 4}` : ''}` : named ? 'Every episode' : 'No keywords yet', `
     <div class="field"><label>Keywords</label>${chipInput('keywords', 'Add a keyword…')}<p class="hint">${named ? 'Leave empty to include every episode of the shows.' : 'Whole words, any case.'}</p></div>
@@ -99,8 +101,8 @@ function renderCustomize() {
       <input class="input mono" id="c_cron" value="${esc(d.cron)}"></div>` : ''}`)}
 
   ${step('look', 'playlist', 'Output', `${isCol ? 'Collection' : 'Playlist'} · ${SORTS.find((s) => s[0] === d.sort)?.[1] || ''}`, `
-    <div class="field"><label>Create a</label><div><span class="segctl" id="c_out"><button data-v="playlist" class="${!isCol ? 'on' : ''}">Playlist</button><button data-v="collection" class="${isCol ? 'on' : ''}">Collection</button></span></div>
-      <p class="hint">${isCol ? 'Collections sit in a movie library and can be pinned to Home. Movies only.' : 'Plays straight through. Can mix episodes and movies.'}</p></div>
+    ${isCol ? `<div class="field"><label>Create a</label><div><span class="segctl" id="c_out"><button data-v="playlist">Playlist</button><button data-v="collection" class="on">Collection</button></span></div>
+      <p class="hint">This older playlist is a Plex collection (movies only). Switch to Playlist to include episodes.</p></div>` : ''}
     <div class="grid2"><div class="field"><label>Order</label>${selectHtml('c_sort', SORTS, d.sort)}</div>
       ${d.sort === 'interleave' ? `<div class="field"><label>Episodes between movies</label><input class="input" type="number" min="1" max="20" id="c_every" value="${d.interleave_every}"></div>` : '<div></div>'}</div>
     <div class="grid2"><div class="field"><label>Size limit</label>${selectHtml('c_lm', [['none', 'No limit'], ['count', 'Max items'], ['minutes', 'Max minutes']], d.limit_mode)}</div>
@@ -121,6 +123,10 @@ function bindCustomize() {
   $$('#c_scope button').forEach((b) => b.onclick = () => cset('scope', b.dataset.v, true));
   $$('[data-rmshow]').forEach((b) => b.onclick = () => { const a = [...d.wishlist_shows]; a.splice(+b.dataset.rmshow, 1); cset('wishlist_shows', a, true); });
   $$('[data-addshow]').forEach((b) => b.onclick = () => openShowSearch((s) => cset('wishlist_shows', [...d.wishlist_shows, s]), d.wishlist_shows.map((s) => s.id)));
+  $$('[data-addmovie]').forEach((b) => b.onclick = () => openMovieSearch((m) => { d.scope = d.scope || 'shows'; cset('wish_movies', [...(d.wish_movies || []), m]); },
+    (d.wish_movies || []).map((m) => m.tmdb_id)));
+  $$('[data-rmmovie]').forEach((b) => b.onclick = () => { const a = [...(d.wish_movies || [])]; a.splice(+b.dataset.rmmovie, 1); cset('wish_movies', a, true); });
+  bindOrderPicker(Cust.ctx.host, d, () => { cset('sort', d.sort, true); Cust.ctx.onChange?.('story_order'); });
   on('#c_movies', 'change', (e) => cset('include_movies', e.target.checked, true));
   $$('[data-field]').forEach((b) => b.onclick = () => { const f = b.dataset.field; cset('fields', d.fields.includes(f) ? d.fields.filter((x) => x !== f) : [...d.fields, f], true); });
   $$('.months button').forEach((b) => b.onclick = () => { const m = +b.dataset.m; cset('months', d.months.includes(m) ? d.months.filter((x) => x !== m) : [...d.months, m].sort((a, b) => a - b), true); });

@@ -77,6 +77,7 @@ class Collection:
 
 SHOW_YEARS = {"The Office": 2005, "Bob's Burgers": 2011}
 GUIDS = {"tvdb://73244": "The Office"}
+MOVIE_GUIDS = {}
 
 
 class Show:
@@ -107,6 +108,12 @@ class Section:
         return out
 
     def getGuid(self, guid):
+        if self.type == "movie":
+            t = MOVIE_GUIDS.get(guid)
+            hit = next((m for m in self._items if m.title == t), None)
+            if hit is None:
+                raise NotFound(guid)
+            return hit
         title = GUIDS.get(guid)
         if not title or self.type != "show":
             raise NotFound(guid)

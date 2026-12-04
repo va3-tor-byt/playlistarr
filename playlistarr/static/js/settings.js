@@ -44,6 +44,13 @@ Routes.settings = async () => {
       placeholder="${s.tmdb_env ? 'Set in the container' : s.tmdb_has_key ? '•••••••• saved (leave blank to keep)' : 'Paste the key'}" ${s.tmdb_env ? 'disabled' : ''}></div>
     <div class="toolbar" style="margin:14px 0 0"><button class="btn pri" id="t_save">${ic('save', 18)}Save</button></div></div>
 
+  <div class="card"><h3>${ic('download', 20)}Stuck downloads</h3>
+    <p class="hint" style="margin:-4px 0 14px">If a download makes no progress for this long, Playlistarr blocklists that release and searches for another one.
+      Queued or paused downloads don’t count. Every retry is listed under Downloads → Activity.</p>
+    <div class="grid2"><div class="field"><label>Counts as stuck after (hours)</label><input class="input" type="number" min="1" max="72" id="d_hours" value="${s.stall_hours || 4}"></div>
+      <div class="field"><label>Tries before giving up</label><input class="input" type="number" min="0" max="10" id="d_tries" value="${s.max_retries ?? 3}"></div></div>
+    <div class="toolbar" style="margin:14px 0 0"><button class="btn pri" id="d_save">${ic('save', 18)}Save</button></div></div>
+
   <div class="card"><h3>${ic('bell', 20)}Alerts</h3>
     <p class="hint" style="margin:-4px 0 14px">Get a message when a scheduled run changes something, episodes need approval, or something fails.</p>
     <div class="grid2">
@@ -104,6 +111,9 @@ Routes.settings = async () => {
     await loadStatus(); toast('Radarr settings saved'); Routes.settings(); });
   $('#t_save').onclick = (e) => busy(e.currentTarget, async () => {
     await api('/api/settings', { method: 'PUT', body: { tmdb_api_key: $('#t_key').value.trim() } }); await loadStatus(); toast('Saved'); Routes.settings(); });
+  $('#d_save').onclick = (e) => busy(e.currentTarget, async () => {
+    await api('/api/settings', { method: 'PUT', body: { stall_hours: Math.max(1, +$('#d_hours').value || 4), max_retries: Math.max(0, +$('#d_tries').value || 0) } });
+    toast('Saved'); });
   const av = () => ({ discord_url: $('#s_discord').value.trim(), ha_url: $('#s_ha').value.trim(), webhook_url: $('#s_hook').value.trim(),
     base_url: $('#s_base').value.trim(), notify_on: $('#s_on').value, notify_manual: $('#s_manual').checked });
   $('#s_asave').onclick = (e) => busy(e.currentTarget, async () => { await api('/api/settings', { method: 'PUT', body: av() }); toast('Alerts saved'); });

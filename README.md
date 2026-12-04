@@ -13,7 +13,7 @@ Tell Playlistarr what you want to watch, e.g. **"Christmas episodes from Bob's B
    - *"Every Thanksgiving episode in my library"*
    - *"Which shows have great Christmas episodes?"* (suggests real shows, checked against TVmaze)
 2. **Review** one list grouped by show. Each item is marked *In library* or *Will grab*. Tick or untick, rename, add shows, or open **Customize**.
-3. **Create.** The Plex playlist is built from what you have, and Sonarr starts grabbing the rest. Follow progress on the playlist or in **Downloads**.
+3. **Create.** The Plex playlist is built from what you have, and Sonarr starts grabbing the rest. Follow progress on the playlist or in **Downloads**. Ticking or unticking items, and saving Customize changes, update Plex straight away, and a status line shows "Plex is up to date".
 4. **Add more** at any time from the playlist page ("also The Office"). New matching episodes that air later wait for your OK, or are grabbed automatically if you prefer.
 
 With an Anthropic API key (Settings → Claude), requests are understood by Claude using a fast, low-cost model. Without one, a built-in parser handles the common "*X episodes from Show A and Show B*" phrasing.
@@ -24,6 +24,8 @@ With an Anthropic API key (Settings → Claude), requests are understood by Clau
 - **Movies too**: Claude names the films that fit (and whole franchises with an optional TMDB key). Each is checked on TMDB/Radarr, then marked in library or grabbed by Radarr. Movies are on by default; untick what you don't want.
 - **Story or release order**: for universes with prequels, Claude suggests the in-story order and you can rearrange it.
 - **One list for owned and missing episodes.** Sonarr adds missing shows with nothing monitored, no new seasons and a `playlistarr` tag, then grabs only the episodes you ticked. Optional **season-pack fallback** keeps the episode you wanted and deletes the rest. **After the season** you can keep the files or have them deleted.
+- **Multi-part episodes stay together**: if *The Bleakening (1)* matches, *The Bleakening (2)* comes with it ("(1)/(2)", "Part One", "Pt. 2").
+- **Stuck downloads are handled**: each download shows why it's waiting (stalled, no seeders / queued / paused / import blocked). A download with no progress for 4 hours (configurable) gets its release blocklisted and a new search, up to 3 times, then a season pack (if allowed) or *Not found* plus an alert. Every retry is listed in Downloads → Activity, and *Another release* / *Cancel* buttons are on each item.
 - **Episode matching** between TVmaze, Sonarr and Plex by number, air date and title. Anything unclear is flagged, never guessed.
 - **Whole-library playlists** too, plus holiday presets (Christmas, Halloween, Thanksgiving, Valentine's, New Year's, Easter) with seasonal auto-removal.
 - **Per-user playlists** for Plex Home users and friends, **labels** written back to Plex, custom **poster/description**.
@@ -117,6 +119,7 @@ python tests/test_mock.py                     # end-to-end tests against a fake 
 python tests/test_wishlist.py                 # grabbing episodes with fake TVmaze + Sonarr
 python tests/test_ask.py                      # prompt → review → playlist, with a fake Claude
 python tests/test_movies.py                   # movies: TMDB + Radarr fakes, story/release order
+python tests/test_v33.py                      # multi-part episodes, automatic sync, stuck downloads
 DATA_DIR=./data PLEX_URL=... PLEX_TOKEN=... flask --app playlistarr.app run -p 8585
 ```
 

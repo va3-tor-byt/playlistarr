@@ -34,8 +34,7 @@ Routes.home = async () => {
     if (wc.not_found) meta.push(`<span class="tag red">${wc.not_found} not found</span>`);
     if (r.season?.enabled && !r.in_season) meta.push('<span class="tag">Off season</span>');
     return `<a class="row-item link" href="#/p/${r.id}"><div class="ico-tile">${ic(r.output === 'collection' ? 'film' : 'playlist')}</div>
-      <div class="grow"><div class="l1">${esc(r.playlist_title)}</div><div class="l2">${r.scope === 'shows' && (r.wishlist_shows?.length || r.wish_movies?.length)
-        ? esc([...r.wishlist_shows.map((s) => s.title), ...(r.wish_movies || []).map((m) => m.title)].join(', ')) : 'From your library'}</div><div class="l3">${meta.join('')}</div></div>
+      <div class="grow"><div class="l1">${esc(r.playlist_title)}</div><div class="l2">${esc(contentsLine(r))}</div><div class="l3">${meta.join('')}</div></div>
       <span class="chev">${ic('right', 20)}</span></a>`;
   }).join('') || '<div class="empty" style="padding:24px">Your playlists will show up here.</div>';
 };

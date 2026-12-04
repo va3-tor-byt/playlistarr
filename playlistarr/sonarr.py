@@ -125,11 +125,44 @@ class Sonarr:
 
     def queue(self):
         data = self._req("GET", "/queue", params={"pageSize": 2000, "includeUnknownSeriesItems": False}) or {}
-        out = {}
-        for r in data.get("records", []):
-            if r.get("episodeId"):
-                size = r.get("size") or 0
-                left = r.get("sizeleft") or 0
-                out[r["episodeId"]] = {"progress": round(100 * (1 - left / size)) if size else 0,
-                                       "status": r.get("trackedDownloadState") or r.get("status")}
-        return out
+        return {r["episodeId"]: queue_info(r) for r in data.get("records", []) if r.get("episodeId")}
+
+    def remove_queue(self, queue_id, blocklist=True):
+        self._req("DELETE", f"/queue/{int(queue_id)}", params={
+            "removeFromClient": "true", "blocklist": "true" if blocklist else "false", "skipRedownload": "true"})
+
+
+def queue_info(r):
+    """Normalize a Sonarr/Radarr queue record (progress, why it's stuck, release name)."""
+    size, left = r.get("size") or 0, r.get("sizeleft") or 0
+    msgs = [m for sm in r.get("statusMessages") or [] for m in (sm.get("messages") or [sm.get("title")]) if m]
+    if r.get("errorMessage"):
+        msgs.append(r["errorMessage"])
+    return {"progress": round(100 * (1 - left / size)) if size else 0, "queue_id": r.get("id"),
+            "status": (r.get("status") or "").lower(), "state": r.get("trackedDownloadState") or "",
+            "health": (r.get("trackedDownloadStatus") or "").lower(), "messages": msgs[:4],
+            "release": r.get("title"), "client": r.get("downloadClient")}
+
+
+def classify(q):
+    """(code, text, counts_toward_stall) for a queue entry."""
+    status, state = (q.get("status") or "").lower(), (q.get("state") or "")
+    msg = next((m for m in q.get("messages") or [] if m), "")
+    low = " ".join(q.get("messages") or []).lower()
+    if state == "importBlocked" or (state == "importPending" and q.get("health") in ("warning", "error")):
+        return "import_blocked", f"Import blocked{': ' + msg if msg else ''}", False
+    if state in ("importPending", "importing"):
+        return "importing", "Waiting to import", False
+    if state == "failedPending" or status == "failed":
+        return "failed", f"Download failed{': ' + msg if msg else ''}", True
+    if status == "queued":
+        return "queued", "Queued in download client", False
+    if status == "paused":
+        return "paused", "Paused in download client", False
+    if status == "delay":
+        return "delayed", "Waiting (delay profile)", False
+    if status == "downloadclientunavailable":
+        return "client_down", "Download client unavailable", False
+    if status == "warning" or "stalled" in low or "no connections" in low or "no seed" in low:
+        return "stalled", "Stalled, no seeders" if ("stalled" in low or "seed" in low or not msg) else f"Problem: {msg}", True
+    return "downloading", "Downloading", True

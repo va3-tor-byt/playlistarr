@@ -34,6 +34,9 @@ def _lines(event):
         out.append(f"🧹 Deleted {w['removed_files']} downloaded episode file{'s' if w['removed_files'] != 1 else ''} after the season")
     for err in w.get("errors") or []:
         out.append(f"⚠️ {err}")
+    r = event.get("retry")
+    if r and r.get("result") == "gave_up":
+        out.append(f"⚠️ Gave up on **{r['title']}**: it stalled {(r.get('max') or 3) + 1} times ({r.get('reason')}).")
     for t in event["targets"]:
         if t.get("error"):
             out.append(f"**{t['user']}**: error — {t['error']}")
@@ -49,6 +52,8 @@ def _lines(event):
 
 def _discord(url, event, base_url):
     title = f"{'✅' if event['ok'] else '⚠️'} {event['rule']} → {event['playlist']}"
+    if event.get("retry"):
+        title = f"⚠️ Download gave up · {event['playlist']}"
     desc = "\n".join(_lines(event))
     if event.get("added_titles"):
         desc += "\n\n**Added:** " + ", ".join(event["added_titles"][:15])

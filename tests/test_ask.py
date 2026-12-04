@@ -5,6 +5,7 @@ import sys
 import tempfile
 
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
+os.environ["PLAYLISTARR_SYNC_INLINE"] = "1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, HERE)

@@ -118,7 +118,9 @@ def _wish_item(i, status=None):
             "airdate": i.get("airdate"), "thumb": i.get("image") or i.get("poster"), "status": st,
             "state": i.get("state"), "progress": i.get("progress"), "note": i.get("note"),
             "reason": i.get("reason"), "detail": i.get("detail"), "fetched": i.get("fetched", False),
-            "ref": ref, "show_id": i.get("show_id")}
+            "ref": ref, "show_id": i.get("show_id"), "queue_reason": i.get("queue_reason"),
+            "queue_text": i.get("queue_text"), "retries": i.get("retries") or 0, "stalled_hours": i.get("stalled_hours") or 0,
+            "release": i.get("release")}
 
 
 def _lib_item(obj, reason, detail, included=True):

@@ -12,10 +12,28 @@ const STATUS = {
 };
 const INFLIGHT = ['grabbing', 'downloading', 'arriving'];
 
+const QREASON = { stalled: ['yellow', 'alert'], failed: ['red', 'alert'], import_blocked: ['red', 'alert'], importing: ['teal', 'clock'],
+  queued: ['', 'clock'], paused: ['', 'clock'], delayed: ['', 'clock'], client_down: ['red', 'alert'] };
 function statusTag(it) {
+  if (it.status === 'downloading' && it.queue_reason && QREASON[it.queue_reason]) {
+    const [cls, icon] = QREASON[it.queue_reason];
+    const hrs = it.stalled_hours ? ` · ${it.stalled_hours} h` : '';
+    return `<span class="tag ${cls}">${ic(icon, 12)}${esc(it.queue_text)}${hrs}</span>`;
+  }
   const [cls, icon, label] = STATUS[it.status] || ['', 'info', it.status];
   const pct = it.status === 'downloading' && it.progress != null ? ` ${it.progress}%` : '';
   return `<span class="tag ${cls}">${ic(icon, 12)}${label}${pct}</span>`;
+}
+function extraTags(it) {
+  let t = '';
+  if (it.reason === 'part' && it.detail) t += `<span class="tag teal">${ic('link', 12)}${esc(it.detail)}</span>`;
+  if (it.retries) t += `<span class="tag">${ic('refresh', 12)}Retried ${it.retries}×</span>`;
+  return t;
+}
+function queueActs(it) {
+  if (it.status !== 'downloading' && it.status !== 'grabbing') return '';
+  return `${it.status === 'downloading' ? `<button class="btn xs" data-another="${esc(it.key)}" title="Blocklist this release and search for another">${ic('refresh', 14)}Another release</button>` : ''}
+    <button class="btn xs ghost" data-cancel="${esc(it.key)}" title="Stop downloading this">${ic('x', 14)}Cancel</button>`;
 }
 function itemSub(it, withShow) {
   if (it.type === 'movie') return `Movie${it.year ? ' · ' + it.year : ''}`;
@@ -69,12 +87,13 @@ function itemListHtml(items, mode, arr, d) {
       const acts = [];
       if (mode === 'rule' && it.status === 'not_found') acts.push(`<button class="btn xs" data-retry="${esc(it.key)}">${ic('refresh', 14)}Retry</button>`);
       if (mode === 'rule' && it.status === 'new') acts.push(`<button class="btn xs" data-skip="${esc(it.key)}">Skip</button>`);
+      if (mode === 'rule' && it.kind === 'wish') acts.push(queueActs(it));
       html += `<div class="row-item pick ${it.checked ? '' : 'off'}" data-k="${esc(it.key)}" data-kind="${it.kind}">
         <button class="cbox ${it.checked ? 'on' : ''}" ${locked || grabOff ? 'disabled' : ''} aria-label="Include">${ic('check', 16)}</button>
         ${thumb(it.thumb, it.type === 'movie' ? 'poster' : '')}
         <div class="grow"><div class="l1">${esc(it.title || 'Untitled')}</div><div class="l2">${itemSub(it, name.startsWith('In '))}</div>
-          <div class="l3">${statusTag(it)}${grabOff ? `<span class="tag">Needs ${it.type === 'movie' ? 'Radarr' : 'Sonarr'}</span>` : ''}</div>
-          ${it.status === 'downloading' ? `<div class="bar"><i style="width:${it.progress || 0}%"></i></div>` : ''}
+          <div class="l3">${statusTag(it)}${extraTags(it)}${grabOff ? `<span class="tag">Needs ${it.type === 'movie' ? 'Radarr' : 'Sonarr'}</span>` : ''}</div>
+          ${it.status === 'downloading' && !['queued', 'paused', 'import_blocked', 'importing'].includes(it.queue_reason) ? `<div class="bar"><i style="width:${it.progress || 0}%"></i></div>` : ''}
           ${it.note && mode === 'rule' ? `<div class="l2" style="white-space:normal">${esc(it.note)}</div>` : ''}</div>
         <div class="acts">${acts.join('')}</div></div>`;
     }
@@ -249,4 +268,23 @@ function bindOrderPicker(root, d, onChange) {
 function movieChips(d) {
   return (d.wish_movies || []).map((m, i) => `<span class="showchip"><span class="mini">${m.poster ? `<img src="${esc(m.poster)}" alt="">` : ''}</span>
     ${esc(m.title)}${m.year ? ` <span class="muted" style="font-weight:500">${m.year}</span>` : ''}<button data-rmmovie="${i}" aria-label="Remove ${esc(m.title)}">${ic('x', 15)}</button></span>`).join('');
+}
+
+/* Wire "Another release" / "Cancel" buttons inside a container. */
+function bindQueueActs(root, ruleIdOf, after) {
+  $$('[data-another]', root).forEach((b) => b.onclick = (e) => { e.stopPropagation(); busy(b, async () => {
+    await api(`/api/rules/${ruleIdOf(b)}/wishlist/act`, { method: 'POST', body: { keys: [b.dataset.another], action: 'another' } });
+    toast('Blocklisted that release and searching for another'); await after(); }); });
+  $$('[data-cancel]', root).forEach((b) => b.onclick = (e) => { e.stopPropagation();
+    if (!confirm('Stop downloading this? It will be left out of the playlist.')) return;
+    busy(b, async () => {
+      await api(`/api/rules/${ruleIdOf(b)}/wishlist/act`, { method: 'POST', body: { keys: [b.dataset.cancel], action: 'cancel' } });
+      toast('Cancelled'); await after(); }); });
+}
+function contentsLine(r) {
+  const names = [...(r.wishlist_shows || []).map((s) => s.title), ...(r.wish_movies || []).map((m) => m.title)];
+  const wc = r.wish_counts || {};
+  const coming = (wc.queued || 0) + (wc.searching || 0) + (wc.downloading || 0) + (wc.downloaded || 0) + (wc.pack || 0);
+  const base = names.length ? names.join(', ') : (r.scope === 'library' ? 'From your library' : 'No shows yet');
+  return base + (coming ? ` · ${coming} on the way` : '');
 }

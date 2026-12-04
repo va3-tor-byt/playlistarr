@@ -7,6 +7,7 @@ import tempfile
 
 DATA = tempfile.mkdtemp()
 os.environ["DATA_DIR"] = DATA
+os.environ["PLAYLISTARR_SYNC_INLINE"] = "1"
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 # A v1-format rule file, to check migration.
@@ -59,7 +60,7 @@ check("exclude words veto", "Doc Holiday rides" not in t, t)
 check("non-matching excluded", "The Matrix" not in t and "Pilot" not in t)
 check("episodes_first ordering", [i["type"] for i in pv["included"]].index("movie") >
       max(i for i, x in enumerate(pv["included"]) if x["type"] == "episode"))
-check("diff says new", pv["diff"]["exists"] is False)
+check("saving a rule syncs it to Plex automatically", pv["diff"]["exists"] and not pv["diff"]["added"], pv["diff"])
 
 # Month OR mode picks up December airing without keywords
 c.put(f"/api/rules/{rid}", json={"month_mode": "or", "months": [12]})

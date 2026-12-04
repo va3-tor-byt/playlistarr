@@ -26,6 +26,7 @@ jobs:
       - run: python tests/test_wishlist.py
       - run: python tests/test_ask.py
       - run: python tests/test_movies.py
+      - run: python tests/test_v33.py
 
   build:
     needs: test

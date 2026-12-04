@@ -112,7 +112,14 @@ class FakeSonarr:
         return cid
 
     def command_status(self, cid): return self.cmds.get(cid, "completed")
-    def queue(self): return dict(self.queue_)
+    def queue(self): return {k: dict(v) for k, v in self.queue_.items()}
+
+    def remove_queue(self, qid, blocklist=True):
+        self.removed = getattr(self, "removed", [])
+        for eid, info in list(self.queue_.items()):
+            if info.get("queue_id") == qid:
+                del self.queue_[eid]
+                self.removed.append((eid, blocklist))
 
     # helpers for the test
     def ep(self, s, e): return next(x for x in self.eps.values() if x["season"] == s and x["episode"] == e)

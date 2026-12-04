@@ -373,3 +373,11 @@ code { background: var(--card-2); padding: 1px 6px; border-radius: 6px; font-siz
 .home-links { display: flex; gap: 8px; flex-wrap: wrap; margin: 18px 14px; }
 .side .sub { margin-top: 18px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,.06); }
 .side .sub .nav-item { height: 42px; font-size: 14.5px; }
+
+/* v3.3 sync line */
+.syncbar { align-items: center; }
+.syncline { display: flex; align-items: center; gap: 10px; padding: 0 10px; font-weight: 600; font-size: 14.5px; min-height: 46px; flex: 1; min-width: 0; }
+.syncline span:not(.spin) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syncline.ok { color: #63d9a2; } .syncline.warn { color: #f7d36b; } .syncline.err { color: #ff8b8e; }
+.syncline .btn { margin-left: auto; flex: none; }
+@media (max-width: 899px) { .actionbar.syncbar .btn { flex: none; } }

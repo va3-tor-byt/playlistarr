@@ -8,7 +8,7 @@ from datetime import date, datetime, timezone
 
 from plexapi.exceptions import NotFound
 
-from . import notify, store, wishlist
+from . import notify, parts, store, wishlist
 
 log = logging.getLogger("playlistarr.engine")
 
@@ -209,6 +209,7 @@ def compute_matches(rule, server):
     want = {"episode": rule.get("include_episodes", True), "movie": rule.get("include_movies", False)}
 
     found, excluded, seen_extra = {}, {}, set()
+    all_eps = []
     for section in media_sections(server):
         if libs and section.title not in libs:
             continue
@@ -218,6 +219,8 @@ def compute_matches(rule, server):
         if not want[libtype] and not any(k[0] == libtype for k in extra | wish):
             continue
         for obj in section.search(libtype=libtype):
+            if libtype == "episode":
+                all_eps.append(obj)
             k = item_key(obj)
             reason = detail = None
             if k in extra:
@@ -258,6 +261,16 @@ def compute_matches(rule, server):
                 continue
             (excluded if k in exclude else found)[k] = (obj, reason, detail)
 
+    # Other parts of matched multi-part episodes ("The Bleakening (1)" pulls in "(2)").
+    matched_eps = [v[0] for v in found.values() if not is_movie(v[0])]
+    for obj, base, n in parts.siblings(matched_eps, all_eps, key=lambda o: o.title,
+                                       group=lambda o: (o.grandparentTitle or "").lower()):
+        k = item_key(obj)
+        if k in found or k in excluded:
+            continue
+        if rule.get("unwatched_only") and obj.isWatched:
+            continue
+        (excluded if k in exclude else found)[k] = (obj, "part", f"Part {n} of {base}")
     ordered = sort_items([v[0] for v in found.values()], rule)
     lookup = {id(v[0]): v for v in found.values()}
     included = [lookup[id(o)] for o in ordered]
@@ -545,7 +558,7 @@ def write_labels(rule, server, included):
 
 
 # ── Running a rule ─────────────────────────────────────────────────
-def run_rule(rule_id, trigger="manual"):
+def run_rule(rule_id, trigger="manual", scan=True, record=True):
     with run_lock:
         rule = store.get_rule(rule_id)
         if rule is None:
@@ -558,7 +571,7 @@ def run_rule(rule_id, trigger="manual"):
         results, added_titles, removed_titles = [], [], []
         owner_included = None
         wish_summary = None
-        if rule.get("wishlist_shows"):
+        if scan and (rule.get("wishlist_shows") or rule.get("wish_movies")):
             try:
                 if seasonal_off and trigger != "manual":
                     others = [r for r in store.load_rules() if r["id"] != rule_id and in_season(r)]
@@ -616,9 +629,10 @@ def run_rule(rule_id, trigger="manual"):
         if not targets:
             event.update(ok=False, targets=[{"user": "-", "error": "No users selected",
                                              "action": None, "count": 0, "added": 0, "removed": 0}])
-        store.add_history(event)
-        alerts = notify.send(store.load_settings(), event)
-        event["alerts"] = [{"channel": c, "ok": o, "error": e} for c, o, e in alerts]
+        if record or not ok:
+            store.add_history(event)
+            alerts = notify.send(store.load_settings(), event)
+            event["alerts"] = [{"channel": c, "ok": o, "error": e} for c, o, e in alerts]
         summary = {"ok": event["ok"], "at": started, "trigger": trigger, "changed": event["changed"],
                    "wishlist": wish_summary,
                    "targets": event["targets"],

@@ -74,6 +74,8 @@ SETTINGS_DEFAULTS = {
     "radarr_profile_id": None,
     "radarr_root": "",
     "tmdb_api_key": "",
+    "stall_hours": 4,
+    "max_retries": 3,
     "anthropic_api_key": "",
     "anthropic_model": "",
 }

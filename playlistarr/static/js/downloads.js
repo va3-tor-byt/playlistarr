@@ -38,12 +38,15 @@ async function drawQueue() {
     <div class="list" style="margin-top:12px">${shown.map((i) => `<div class="row-item" data-rule="${i.rule_id}" data-key="${esc(i.key)}">
       ${thumb(i.image || i.poster, i.image ? '' : 'poster')}
       <div class="grow"><div class="l1">${esc(i.title || 'Untitled')}</div><div class="l2">${itemSub(i, true)}</div>
-        <div class="l3">${statusTag(i)}<a class="tag" href="#/p/${i.rule_id}">${ic('playlist', 12)}${esc(i.playlist)}</a></div>
-        ${i.status === 'downloading' ? `<div class="bar"><i style="width:${i.progress || 0}%"></i></div>` : ''}
+        <div class="l3">${statusTag(i)}${extraTags(i)}<a class="tag" href="#/p/${i.rule_id}">${ic('playlist', 12)}${esc(i.playlist)}</a></div>
+        ${i.status === 'downloading' && !['queued', 'paused', 'import_blocked', 'importing'].includes(i.queue_reason) ? `<div class="bar"><i style="width:${i.progress || 0}%"></i></div>` : ''}
+        ${i.release && i.status === 'downloading' ? `<div class="l2" style="font-size:12px">${esc(i.release)}</div>` : ''}
         ${i.note ? `<div class="l2" style="white-space:normal">${esc(i.note)}</div>` : ''}</div>
       <div class="acts">${i.status === 'new' ? `<button class="btn xs pri" data-a="approve">${ic('download', 14)}Grab</button><button class="btn xs" data-a="skip">Skip</button>`
-        : i.status === 'not_found' ? `<button class="btn xs" data-a="retry">${ic('refresh', 14)}Retry</button><button class="btn xs" data-a="skip">Skip</button>` : ''}</div></div>`).join('')}</div>`;
+        : i.status === 'not_found' ? `<button class="btn xs" data-a="retry">${ic('refresh', 14)}Retry</button><button class="btn xs" data-a="skip">Skip</button>`
+        : queueActs(i)}</div></div>`).join('')}</div>`;
   $$('[data-f]', body).forEach((b) => b.onclick = () => { DL.filter = b.dataset.f; drawQueue(); });
+  bindQueueActs(body, (b) => b.closest('.row-item').dataset.rule, drawQueue);
   $$('[data-a]', body).forEach((b) => b.onclick = () => busy(b, async () => {
     const row = b.closest('.row-item');
     const r = await api(`/api/rules/${row.dataset.rule}/wishlist/act`, { method: 'POST', body: { keys: [row.dataset.key], action: b.dataset.a } });
@@ -56,7 +59,16 @@ async function drawActivity() {
   const h = await api('/api/history');
   const body = $('#dl_body'); if (!body) return;
   const trig = { manual: ['Updated', 'refresh'], schedule: ['Scheduled', 'clock'], season: ['Season', 'calendar'], wishlist: ['Download arrived', 'download'], test: ['Test', 'bell'] };
+  const retryRow = (ev) => {
+    const r = ev.retry, res = { retrying: ['Tried another release', 'refresh', ''], gave_up: ['Gave up', 'alert', 'red'],
+      season_pack: ['Trying a season pack', 'pack', 'purple'], cancelled: ['Cancelled', 'x', ''] }[r.result] || [r.result, 'refresh', ''];
+    return `<div class="row-item" style="align-items:flex-start"><div class="ico-tile" style="${res[2] === 'red' ? 'color:var(--red);background:rgba(240,86,91,.14)' : ''}">${ic(res[1])}</div>
+      <div class="grow"><div class="l1" style="white-space:normal">${esc(r.title)}</div><div class="l2">${esc(ev.playlist)} · ${ago(ev.at)}</div>
+        <div class="l3"><span class="tag ${res[2]}">${res[0]}${r.attempt && r.result === 'retrying' ? ` (${r.attempt} of ${r.max})` : ''}</span>${r.manual ? '<span class="tag">You asked</span>' : '<span class="tag">Automatic</span>'}</div>
+        <div class="l2" style="white-space:normal;margin-top:6px">${esc(r.reason || '')}${r.release ? `<br><span style="font-size:12px">${esc(r.release)}</span>` : ''}</div></div></div>`;
+  };
   body.innerHTML = `<div class="list" style="margin-top:14px">${h.map((ev) => {
+    if (ev.retry) return retryRow(ev);
     const [tl, ti] = trig[ev.trigger] || [ev.trigger, 'activity'];
     const w = ev.wishlist || {};
     const wl = [w.requested && `grabbing ${w.requested}`, w.pending && `${w.pending} new`, w.removed_files && `${w.removed_files} files deleted`].filter(Boolean);

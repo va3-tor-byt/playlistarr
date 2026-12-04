@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import threading
 from datetime import datetime, timezone
 
 import requests
@@ -222,6 +223,8 @@ def put_rule(rule_id):
         changes["meta_dirty"] = True
     rule = store.update_rule(rule_id, changes)
     reschedule()
+    if request.args.get("sync", "1") == "1":
+        request_sync(rule_id)
     return jsonify(rule)
 
 
@@ -291,7 +294,10 @@ def toggle(rule_id):
         extra = strip(extra)
     else:
         abort(400, "bad action")
-    return jsonify(store.update_rule(rule_id, {"extra": extra, "exclude": exclude}))
+    out = store.update_rule(rule_id, {"extra": extra, "exclude": exclude})
+    if b.get("sync", True):
+        request_sync(rule_id)
+    return jsonify(out)
 
 
 @app.post("/api/rules/<rule_id>/apply")
@@ -533,6 +539,84 @@ def test_alert():
     return jsonify(results=[{"channel": c, "ok": o, "error": e} for c, o, e in res])
 
 
+# ── Automatic sync to Plex ─────────────────────────────────────────
+_sync_lock = threading.Lock()
+SYNC = {}
+
+
+def request_sync(rule_id):
+    """Sync a rule's playlist to Plex in the background; repeated requests while syncing are coalesced."""
+    with _sync_lock:
+        st = SYNC.setdefault(rule_id, {"state": "idle"})
+        if st["state"] == "syncing":
+            st["again"] = True
+            return st
+        st.update(state="syncing", again=False, error=None)
+    if os.environ.get("PLAYLISTARR_SYNC_INLINE"):  # tests: sync before returning
+        _do_sync(rule_id)
+    else:
+        threading.Thread(target=_do_sync, args=(rule_id,), daemon=True).start()
+    return SYNC[rule_id]
+
+
+def _do_sync(rule_id):
+    while True:
+        err = None
+        try:
+            if store.get_rule(rule_id) is None:
+                err = "Rule deleted"
+            else:
+                ev = engine.run_rule(rule_id, trigger="edit", scan=False, record=False)
+                errs = [t["error"] for t in ev["targets"] if t.get("error")]
+                err = "; ".join(errs) or None
+        except Exception as e:  # noqa: BLE001
+            log.exception("sync failed")
+            err = str(e)
+        with _sync_lock:
+            st = SYNC[rule_id]
+            if st.get("again"):
+                st["again"] = False
+                continue
+            st.update(state="error" if err else "ok", error=err, at=datetime.now(timezone.utc).isoformat())
+            return
+
+
+def sync_status(rule_id, with_pending=True):
+    with _sync_lock:
+        st = dict(SYNC.get(rule_id) or {"state": "idle"})
+    rule = store.get_rule(rule_id)
+    if rule is None:
+        abort(404, "Rule not found")
+    if not st.get("at") and (rule.get("last_run") or {}).get("at"):
+        st["at"] = rule["last_run"]["at"]
+    if with_pending and st["state"] != "syncing":
+        try:
+            targets = engine.targets_for(rule)
+            uid = targets[0][0] if targets else None
+            server = engine.user_server(uid)
+            m = engine.compute_matches(rule, server)
+            d = engine.diff(rule, server, m.included)
+            st["pending"] = (len(d["added"]) + len(d["removed"]) + (1 if d["reordered"] else 0)) if d["exists"] else (
+                len(m.included))
+            st["exists"] = d["exists"]
+        except Exception as e:  # noqa: BLE001
+            st["pending"] = None
+            st["check_error"] = str(e)
+    return st
+
+
+@app.get("/api/rules/<rule_id>/sync")
+def get_sync(rule_id):
+    return jsonify(sync_status(rule_id, request.args.get("pending", "1") == "1"))
+
+
+@app.post("/api/rules/<rule_id>/sync")
+def post_sync(rule_id):
+    need_rule(rule_id)
+    request_sync(rule_id)
+    return jsonify(sync_status(rule_id, with_pending=False))
+
+
 # ── Ask (natural language) & drafts ────────────────────────────────
 def _verify_suggestions(plan, draft, server):
     out = []
@@ -633,6 +717,7 @@ def rule_item_toggle(rule_id):
         drafts.toggle(rule, b.get("kind"), str(b.get("key")), bool(b.get("on")))
     except sonarr.SonarrError as e:
         abort(502, str(e))
+    request_sync(rule_id)
     items = drafts.rule_items(store.get_rule(rule_id), engine.plex())
     return jsonify(items=items, summary=drafts.summarize(items))
 
@@ -715,11 +800,11 @@ def rule_wishlist_scan(rule_id):
 def rule_wishlist_act(rule_id):
     rule = need_rule(rule_id)
     b = body()
-    if b.get("action") not in ("approve", "get", "retry", "skip", "unskip", "delete_file"):
+    if b.get("action") not in ("approve", "get", "retry", "skip", "unskip", "delete_file", "another", "cancel"):
         abort(400, "bad action")
     try:
         started = wishlist.act(rule, b.get("keys") or [], b["action"])
-    except sonarr.SonarrError as e:
+    except (sonarr.SonarrError, movies.RadarrError) as e:
         abort(502, str(e))
     return jsonify(started=started, items=wishlist.items_for(rule_id), counts=wishlist.counts(rule_id))
 

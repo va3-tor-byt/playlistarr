@@ -161,13 +161,13 @@ class Radarr:
             return "completed"
 
     def queue(self):
+        from .sonarr import queue_info
         data = self._req("GET", "/queue", params={"pageSize": 2000}) or {}
-        out = {}
-        for r in data.get("records", []):
-            if r.get("movieId"):
-                size, left = r.get("size") or 0, r.get("sizeleft") or 0
-                out[r["movieId"]] = {"progress": round(100 * (1 - left / size)) if size else 0}
-        return out
+        return {r["movieId"]: queue_info(r) for r in data.get("records", []) if r.get("movieId")}
+
+    def remove_queue(self, queue_id, blocklist=True):
+        self._req("DELETE", f"/queue/{int(queue_id)}", params={
+            "removeFromClient": "true", "blocklist": "true" if blocklist else "false", "skipRedownload": "true"})
 
     def delete_file(self, file_id):
         if file_id:

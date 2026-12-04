@@ -3,9 +3,12 @@ import logging
 import re
 import threading
 import time
+
+from . import notify
 from datetime import datetime, timezone
 
 from . import movies as movies_mod
+from . import parts
 from . import sonarr as sonarr_mod
 from . import store, tvmaze
 
@@ -145,10 +148,15 @@ def collect(rule, server):
         except Exception as e:  # noqa: BLE001
             log.warning("plex lookup for %s failed: %s", show["title"], e)
             in_plex = []
+        hits = []
         for ep in eps:
             m = match(rule, ep, kw, ex)
-            if not m:
-                continue
+            if m:
+                hits.append((ep, m))
+        matched = [ep for ep, _ in hits]
+        for ep, base, n in parts.siblings(matched, eps):  # other parts of a multi-part story
+            hits.append((ep, ("part", f"Part {n} of {base}")))
+        for ep, m in hits:
             d = {"key": f"{show['id']}:{ep['tvmaze_id']}", "type": "episode", "show": show["title"], "show_id": show["id"],
                  "tvdb_id": show.get("tvdb_id"), "poster": show.get("poster"), "season": ep["season"],
                  "episode": ep["episode"], "title": ep["title"], "airdate": ep["airdate"],
@@ -311,6 +319,8 @@ def _refresh_movies(items, server, rules, gained):
         return
     rad = _radarr()
     queue = rad.queue()
+    stall_hours = store.load_settings().get("stall_hours") or 4
+    w = None
     for rid, i in items:
         try:
             m = rad.movie(i["radarr_movie_id"])
@@ -319,13 +329,15 @@ def _refresh_movies(items, server, rules, gained):
             continue
         if m.get("hasFile"):
             i["state"] = "downloaded"
-            i.pop("progress", None)
+            for k in ("progress", "queue_id", "queue_reason", "queue_text", "stalled_hours", "progress_at", "last_progress"):
+                i.pop(k, None)
             pm = movies_mod.plex_movie(server, {"tmdb_id": i["tmdb_id"], "title": i["title"], "year": i.get("year")}) if server else None
             if pm is not None:
                 i.update(state="available", plex={"type": "movie", "title": pm.title, "year": pm.year or 0}, updated=now())
                 gained.add(rid)
         elif m["id"] in queue:
-            i.update(state="downloading", progress=queue[m["id"]]["progress"])
+            if _track(i, queue[m["id"]], stall_hours):
+                _retry("movie", rad, w, rules.get(rid, {"id": rid}), i, i.get("queue_text") or "Stalled")
         elif i["state"] == "searching" and rad.command_status(i.get("cmd_id")) in ("completed", "failed"):
             i.update(state="not_found", updated=now())
         elif i["state"] == "downloading":
@@ -396,6 +408,62 @@ def process_queue(rule_id):
     return started
 
 
+# ── Stalled downloads ──────────────────────────────────────────────
+def _track(i, info, stall_hours):
+    """Record queue progress/reason on an item; True when it should be retried."""
+    code, text, counts = sonarr_mod.classify(info)
+    ts, prog = time.time(), info.get("progress") or 0
+    i.update(state="downloading", progress=prog, queue_id=info.get("queue_id"), queue_reason=code,
+             queue_text=text, release=info.get("release"))
+    if not counts:  # queued, paused, importing… don't count towards a stall
+        i.update(last_progress=prog, progress_at=ts, stalled_hours=0)
+        return False
+    if i.get("progress_at") is None or i.get("last_progress") is None or prog > i["last_progress"]:
+        i.update(last_progress=prog, progress_at=ts)
+    stuck = ts - i["progress_at"]
+    i["stalled_hours"] = round(stuck / 3600, 1) if stuck >= 1800 else 0
+    return code == "failed" or stuck >= float(stall_hours) * 3600
+
+
+def _history(rule, i, result, reason, attempt=None, maxr=None, manual=False):
+    title = i.get("title") or ""
+    if i.get("type") != "movie" and i.get("show"):
+        ep = "Special" if i.get("special") else "S%02dE%02d" % (int(i.get("season") or 0), int(i.get("episode") or 0))
+        title = f"{i['show']} {ep} – {title}"
+    event = {"rule": rule.get("name", ""), "rule_id": rule.get("id"), "playlist": rule.get("playlist_title", ""),
+             "trigger": "retry", "at": now(), "ok": result != "gave_up", "changed": False, "targets": [],
+             "retry": {"title": title, "result": result, "reason": reason, "attempt": attempt, "max": maxr,
+                       "release": i.get("release"), "manual": manual}}
+    store.add_history(event)
+    if result == "gave_up":
+        notify.send(store.load_settings(), event)
+
+
+def _retry(kind, client, w, rule, i, reason, manual=False, eps=None, son=None):
+    """Blocklist the stuck release and search again; give up after max_retries automatic tries."""
+    st = store.load_settings()
+    maxr = int(st.get("max_retries") or 3)
+    if i.get("queue_id"):
+        try:
+            client.remove_queue(i["queue_id"], blocklist=True)
+        except Exception as e:  # noqa: BLE001
+            log.warning("could not remove from queue: %s", e)
+    for k in ("queue_id", "progress", "last_progress", "progress_at", "stalled_hours", "queue_reason", "queue_text"):
+        i.pop(k, None)
+    if not manual and int(i.get("retries") or 0) >= maxr:
+        if kind == "episode" and rule.get("wish_packs") and not i.get("pack_tried") and eps is not None and son is not None:
+            _start_pack(son, w, rule["id"], i, eps)
+            _history(rule, i, "season_pack", reason, i.get("retries"), maxr)
+        else:
+            i.update(state="not_found", updated=now(), note=f"Stalled {maxr + 1} times, so Playlistarr gave up. Tap Retry to try again.")
+            _history(rule, i, "gave_up", reason, i.get("retries"), maxr)
+        return
+    attempt = int(i.get("retries") or 0) + 1
+    cmd = client.search([i["radarr_movie_id"]]) if kind == "movie" else client.episode_search([i["sonarr_ep_id"]])
+    i.update(state="searching", cmd_id=cmd, searched_at=now(), retries=attempt, updated=now(), note=None)
+    _history(rule, i, "retrying", reason, attempt, maxr, manual)
+
+
 # ── Status refresh (runs every few minutes) ────────────────────────
 def _wanted_episode_ids(w):
     return {i.get("sonarr_ep_id") for r in w["rules"].values() for i in r.values()
@@ -439,6 +507,7 @@ def _refresh(server):
         son = _client()
         queue = son.queue()
         eps_cache = {}
+        stall_hours = store.load_settings().get("stall_hours") or 4
 
         def eps_for(series_id):
             if series_id not in eps_cache:
@@ -453,7 +522,8 @@ def _refresh(server):
                 continue
             if ep["hasFile"]:
                 i["state"] = "downloaded"
-                i.pop("progress", None)
+                for k in ("progress", "queue_id", "queue_reason", "queue_text", "stalled_hours", "progress_at", "last_progress"):
+                    i.pop(k, None)
                 if server is not None:
                     key = i["show_id"]
                     if key not in plex_cache:
@@ -466,7 +536,9 @@ def _refresh(server):
                         i.update(state="available", plex=_plex_ref(pc), updated=now())
                         gained.add(rid)
             elif ep["id"] in queue:
-                i.update(state="downloading", progress=queue[ep["id"]]["progress"])
+                if _track(i, queue[ep["id"]], stall_hours):
+                    _retry("episode", son, w, rules.get(rid, {"id": rid}), i, i.get("queue_text") or "Stalled",
+                           eps=eps_for(i["sonarr_series_id"]), son=son)
             elif i["state"] == "searching" and son.command_status(i.get("cmd_id")) in ("completed", "failed"):
                 rule = rules.get(rid, {})
                 if rule.get("wish_packs") and not i.get("pack_tried"):
@@ -543,6 +615,7 @@ def act(rule, keys, action):
                     i.update(state="queued", note=None, updated=now())
                     if action == "retry":
                         i["pack_tried"] = False
+                        i["retries"] = 0  # a fresh start after giving up
             elif action == "skip":
                 if i["state"] not in ACTIVE and i["state"] != "available":
                     i.update(state="skipped", updated=now())
@@ -551,10 +624,38 @@ def act(rule, keys, action):
                     i.update(state=new_state(rule) if new_state(rule) != "queued" else "wanted", updated=now())
             elif action == "delete_file":
                 _remove_file(w, i)
+            elif action in ("another", "cancel"):
+                _manual_queue_action(w, rule, i, action)
         store.save_wishlist(w)
     if action in ("approve", "get", "retry"):
         return process_queue(rule["id"])
     return 0
+
+
+def _manual_queue_action(w, rule, i, action):
+    movie = i.get("type") == "movie"
+    client = _radarr() if movie else _client()
+    ident = i.get("radarr_movie_id") if movie else i.get("sonarr_ep_id")
+    if not ident:
+        return
+    info = client.queue().get(ident)
+    if info:
+        i["queue_id"] = info.get("queue_id")
+        i["release"] = info.get("release")
+    if action == "another":
+        _retry("movie" if movie else "episode", client, w, rule, i, "You asked for another release", manual=True)
+        return
+    # cancel: stop downloading, don't blocklist, stop monitoring
+    if i.get("queue_id"):
+        client.remove_queue(i["queue_id"], blocklist=False)
+    if movie:
+        client.set_monitored(client.movie(ident), False)
+    else:
+        client.monitor([ident], False)
+    for k in ("queue_id", "progress", "last_progress", "progress_at", "stalled_hours", "queue_reason", "queue_text"):
+        i.pop(k, None)
+    i.update(state="skipped", updated=now())
+    _history(rule, i, "cancelled", "Cancelled by you")
 
 
 def _remove_file(w, i, son=None):

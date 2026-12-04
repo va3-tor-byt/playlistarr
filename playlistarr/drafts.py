@@ -1,7 +1,7 @@
 """One list for a playlist: what you already have and what can be grabbed, for drafts and saved rules."""
 import json
 
-from . import engine, movies, nlp, sonarr, store, wishlist
+from . import engine, libcache, movies, nlp, sonarr, store, wishlist
 from .presets import PRESETS
 
 WISH_STATUS = {
@@ -16,7 +16,7 @@ def library_titles(server):
     for s in server.library.sections():
         if s.type == "show":
             try:
-                titles += [x.title for x in s.search(libtype="show")]
+                titles += [x.title for x in libcache.items(server, s, "show")]
             except Exception:  # noqa: BLE001
                 pass
     return titles

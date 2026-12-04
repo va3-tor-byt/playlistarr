@@ -6,7 +6,7 @@ import time
 import requests
 
 REPO = os.environ.get("PLAYLISTARR_REPO", "va3-tor-byt/playlistarr")
-APP_VERSION = "3.3.0"
+APP_VERSION = "3.4.0"
 BUILD = os.environ.get("PLAYLISTARR_VERSION", "dev")
 TTL = 6 * 3600
 _cache = {"at": 0, "data": None}

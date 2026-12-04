@@ -10,7 +10,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory
 
-from . import drafts, engine, movies, nlp, notify, sonarr, store, tvmaze, updates, wishlist
+from . import drafts, engine, libcache, movies, nlp, notify, sonarr, store, tvmaze, updates, wishlist
 from .presets import PRESETS
 
 VERSION = updates.APP_VERSION
@@ -607,7 +607,9 @@ def sync_status(rule_id, with_pending=True):
 
 @app.get("/api/rules/<rule_id>/sync")
 def get_sync(rule_id):
-    return jsonify(sync_status(rule_id, request.args.get("pending", "1") == "1"))
+    st = sync_status(rule_id, request.args.get("pending", "1") == "1")
+    st["library_at"] = libcache.status()["newest_at"]
+    return jsonify(st)
 
 
 @app.post("/api/rules/<rule_id>/sync")
@@ -706,7 +708,8 @@ def draft_create():
 def rule_items(rule_id):
     rule = need_rule(rule_id)
     items = drafts.rule_items(rule, engine.plex())
-    return jsonify(items=items, summary=drafts.summarize(items), sonarr=sonarr.configured(), radarr=movies.radarr_configured())
+    return jsonify(items=items, summary=drafts.summarize(items), sonarr=sonarr.configured(), radarr=movies.radarr_configured(),
+                   library_at=libcache.status()["newest_at"])
 
 
 @app.post("/api/rules/<rule_id>/items/toggle")
@@ -839,6 +842,43 @@ def refresh_job():
     return gained
 
 
+# ── Library snapshot (speed) ───────────────────────────────────────
+_warm_lock = threading.Lock()
+
+
+def warm_library():
+    """Re-read every Plex library into the snapshot in the background, so views never wait on Plex."""
+    if not _warm_lock.acquire(blocking=False):
+        return
+    try:
+        p = engine.plex()
+        libcache.warm(p, engine.media_sections(p))
+        uids = {uid for r in store.load_rules() for uid, _ in engine.targets_for(r) if uid}
+        for uid in uids:
+            try:
+                srv = engine.user_server(uid)
+                libcache.warm(srv, engine.media_sections(srv))
+            except Exception as e:  # noqa: BLE001
+                log.info("warming library for user %s failed: %s", uid, e)
+    except Exception as e:  # noqa: BLE001
+        log.warning("library warm-up failed: %s", e)
+    finally:
+        _warm_lock.release()
+
+
+@app.get("/api/library")
+def library_status():
+    return jsonify(libcache.status())
+
+
+@app.post("/api/library/refresh")
+def library_refresh():
+    """'Refresh from Plex': re-read now (in the background) and serve fresh results once done."""
+    libcache.invalidate()
+    threading.Thread(target=warm_library, daemon=True).start()
+    return jsonify(libcache.status())
+
+
 @app.get("/api/update")
 def update_check():
     return jsonify(updates.check(force=request.args.get("force") == "1"))
@@ -853,6 +893,10 @@ def start():
                       replace_existing=True, misfire_grace_time=6 * 3600, coalesce=True)
     scheduler.add_job(refresh_job, "interval", minutes=10, id="wishlist", replace_existing=True,
                       coalesce=True, max_instances=1)
+    if libcache.ENABLED and not os.environ.get("PLAYLISTARR_SYNC_INLINE"):
+        scheduler.add_job(warm_library, "interval", minutes=int(os.environ.get("LIBRARY_REFRESH_MINUTES", "5") or 5),
+                          id="library", replace_existing=True, coalesce=True, max_instances=1,
+                          next_run_time=datetime.now())
     reschedule()
     if not scheduler.running:
         scheduler.start()

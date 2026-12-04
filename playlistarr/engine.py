@@ -8,7 +8,7 @@ from datetime import date, datetime, timezone
 
 from plexapi.exceptions import NotFound
 
-from . import notify, parts, store, wishlist
+from . import libcache, notify, parts, store, wishlist
 
 log = logging.getLogger("playlistarr.engine")
 
@@ -38,6 +38,7 @@ def reset_connection():
     with _conn_lock:
         _plex = None
         _user_servers.clear()
+    libcache.clear()
 
 
 def plex_users():
@@ -194,7 +195,7 @@ def _tag_hits(section, libtype, rule, kw, ex):
     return hits
 
 
-def compute_matches(rule, server):
+def compute_matches(rule, server, fresh=False):
     m = Matches()
     kw = word_pattern(rule.get("keywords", []))
     ex = word_pattern(rule.get("exclude_words", []))
@@ -218,7 +219,7 @@ def compute_matches(rule, server):
         # Hand-picked items must be found even if their media type is switched off.
         if not want[libtype] and not any(k[0] == libtype for k in extra | wish):
             continue
-        for obj in section.search(libtype=libtype):
+        for obj in libcache.items(server, section, libtype, fresh=fresh):
             if libtype == "episode":
                 all_eps.append(obj)
             k = item_key(obj)
@@ -591,7 +592,8 @@ def run_rule(rule_id, trigger="manual", scan=True, record=True):
                 if seasonal_off and trigger != "manual":
                     res["action"] = teardown(rule, server)
                 else:
-                    m = compute_matches(rule, server)
+                    # scheduled runs and "check now" read Plex fresh; edit syncs reuse the snapshot
+                    m = compute_matches(rule, server, fresh=trigger in ("schedule", "manual", "wishlist"))
                     d = diff(rule, server, m.included)
                     items = [t[0] for t in m.included]
                     if rule.get("output") == "collection":

@@ -55,10 +55,14 @@ function moreSheetPL() {
   Sheet.open(`${sheetHead(esc(r.playlist_title))}<div class="bd">
     <div class="field"><label>Name</label><div style="display:flex;gap:8px"><input class="input" id="m_name" value="${esc(PL.draft.playlist_title)}"><button class="btn" id="m_ren">Save</button></div></div><div style="height:12px"></div>
     <button class="row-item link" id="m_check"><div class="ico-tile">${ic('refresh')}</div><div class="grow"><div class="l1">Check for new episodes now</div><div class="l2">Looks for new matches, grabs what’s missing, syncs Plex</div></div></button>
+    <button class="row-item link" id="m_lib"><div class="ico-tile">${ic('server')}</div><div class="grow"><div class="l1">Refresh from Plex</div><div class="l2">Re-read your libraries now (they're normally re-read every few minutes)</div></div></button>
     <button class="row-item link" id="m_add"><div class="ico-tile">${ic('plus')}</div><div class="grow"><div class="l1">Hand-pick from your library</div><div class="l2">Add any episode or movie you own</div></div></button>
     <button class="row-item link" id="m_dup"><div class="ico-tile">${ic('copy')}</div><div class="grow"><div class="l1">Duplicate</div><div class="l2">e.g. a collection version</div></div></button>
     <button class="row-item link" id="m_del"><div class="ico-tile" style="color:var(--red);background:rgba(240,86,91,.14)">${ic('trash')}</div><div class="grow"><div class="l1">Delete</div><div class="l2">The ${r.output} in Plex and downloaded files are kept</div></div></button></div>`);
   $('#m_check').onclick = (e) => busy(e.currentTarget, async () => { Sheet.close(); await applyPL(); });
+  $('#m_lib').onclick = (e) => busy(e.currentTarget, async () => {
+    await api('/api/library/refresh', { method: 'POST' }); Sheet.close(); toast('Re-reading your Plex libraries…');
+    setTimeout(() => { PL.items = null; renderPL(); }, 2500); });
   $('#m_ren').onclick = (e) => busy(e.currentTarget, async () => { PL.draft.playlist_title = $('#m_name').value.trim(); await savePL(); Sheet.close(); renderPL(); });
   $('#m_add').onclick = () => { Sheet.close(); setTimeout(() => openLibrarySearch((key) => api(`/api/rules/${r.id}/toggle`, { method: 'POST', body: { ratingKey: key, action: 'add' } }),
     () => { PL.items = null; renderPL(); }), 50); };

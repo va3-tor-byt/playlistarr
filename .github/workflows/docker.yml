@@ -27,6 +27,7 @@ jobs:
       - run: python tests/test_ask.py
       - run: python tests/test_movies.py
       - run: python tests/test_v33.py
+      - run: python tests/test_speed.py
 
   build:
     needs: test

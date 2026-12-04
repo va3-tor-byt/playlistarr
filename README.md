@@ -26,6 +26,7 @@ With an Anthropic API key (Settings → Claude), requests are understood by Clau
 - **One list for owned and missing episodes.** Sonarr adds missing shows with nothing monitored, no new seasons and a `playlistarr` tag, then grabs only the episodes you ticked. Optional **season-pack fallback** keeps the episode you wanted and deletes the rest. **After the season** you can keep the files or have them deleted.
 - **Multi-part episodes stay together**: if *The Bleakening (1)* matches, *The Bleakening (2)* comes with it ("(1)/(2)", "Part One", "Pt. 2").
 - **Stuck downloads are handled**: each download shows why it's waiting (stalled, no seeders / queued / paused / import blocked). A download with no progress for 4 hours (configurable) gets its release blocklisted and a new search, up to 3 times, then a season pack (if allowed) or *Not found* plus an alert. Every retry is listed in Downloads → Activity, and *Another release* / *Cancel* buttons are on each item.
+- **Fast**: Playlistarr keeps a snapshot of your Plex libraries in memory and refreshes it in the background, so opening a playlist or checking whether Plex is up to date takes a moment instead of reading all of Plex each time. Changes in Plex are picked up straight away, scheduled checks always read Plex fresh, and *Refresh from Plex* (playlist ⋯ menu) re-reads on demand.
 - **Episode matching** between TVmaze, Sonarr and Plex by number, air date and title. Anything unclear is flagged, never guessed.
 - **Whole-library playlists** too, plus holiday presets (Christmas, Halloween, Thanksgiving, Valentine's, New Year's, Easter) with seasonal auto-removal.
 - **Per-user playlists** for Plex Home users and friends, **labels** written back to Plex, custom **poster/description**.
@@ -89,6 +90,9 @@ services:
 | `RADARR_URL`, `RADARR_API_KEY` | Optional; Radarr can also be set in the app |
 | `TMDB_API_KEY` | Optional; complete film series and movie checks (same key as Pocketarr) |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Optional; Claude for plain-English requests (default model `claude-haiku-5-5`) |
+| `LIBRARY_CACHE_SECONDS` | How long a library snapshot is reused before re-reading Plex (default `600`). Library changes in Plex are picked up straight away regardless |
+| `LIBRARY_REFRESH_MINUTES` | How often the snapshot is refreshed in the background (default `5`) |
+| `LIBRARY_CACHE` | Set to `0` to turn the snapshot off and read Plex on every view |
 | `LOG_LEVEL` | `INFO` (default) or `DEBUG` |
 
 `/config` holds `rules.json`, `settings.json`, `history.json`, `wishlist.json` and `posters/`.

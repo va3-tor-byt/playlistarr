@@ -5,7 +5,18 @@
 
 Playlistarr builds playlists like **"every Christmas episode and movie in my library"** and keeps them up to date. You write a rule with keywords, months and shows, preview what it finds, fix the misses, then apply it to Plex once or on a schedule.
 
+**New in v3: Wishlist.** Add shows you don't own. Playlistarr finds the matching episodes (e.g. the Christmas episode from each season of *Bob's Burgers*) and has **Sonarr download only those episodes**, not 16 seasons. The playlist fills in as they arrive.
+
 ## Features
+
+- **Wishlist (v3)**: shows can be typed in whether or not they're in your library. Episode lists come from [TVmaze](https://www.tvmaze.com/) (free, no key).
+  - **Ask me first** (approval queue) and/or **Download automatically**.
+  - Sonarr adds missing shows with nothing monitored, no new seasons and a `playlistarr` tag, then monitors and searches only the wanted episodes.
+  - **Season-pack fallback** (optional): if an episode can't be found alone, grab its season, keep the wanted episode, delete the rest.
+  - **After the season**: keep the files, or delete them (they're downloaded again next season).
+  - Status for each episode: needs approval, searching, downloading with progress, waiting for Plex, in library, not found. Mismatched episode numbers are matched by title and air date, and anything unclear is flagged, never guessed.
+- **Phone and desktop**: bottom tabs on phones, a sidebar on wide screens. Install it to your home screen from the browser's *Add to Home Screen*. Phones always load the newest version after an update.
+- **Update notice**: a banner appears when a newer build is on GitHub.
 
 - **TV episodes and movies**: match on title, description, genre, collection or label. For episodes, genre, collection and label come from the show.
 - **Smart matching**: words to never match (no more "Doc Holiday"), plus an air-month filter. Use *AND* for fewer false hits, or *OR* to catch episodes with vague titles.
@@ -73,9 +84,20 @@ services:
 | `PLEX_TOKEN` | Server owner's X-Plex-Token |
 | `TZ` | Timezone that schedules and seasons use |
 | `APP_PASSWORD` | Optional browser login (any username) |
+| `SONARR_URL`, `SONARR_API_KEY` | Optional; Sonarr can also be set in the app |
 | `LOG_LEVEL` | `INFO` (default) or `DEBUG` |
 
-`/config` holds `rules.json`, `settings.json`, `history.json` and `posters/`.
+`/config` holds `rules.json`, `settings.json`, `history.json`, `wishlist.json` and `posters/`.
+
+## Wishlist setup
+
+1. **Settings → Sonarr**: enter the Sonarr address (e.g. `http://192.168.1.10:8989`) and API key (Sonarr → Settings → General), then **Test connection**. Pick the quality profile and root folder for shows Playlistarr adds.
+2. Open a rule → **Setup → Wishlist** → **Add show**, and choose how new matches are handled.
+3. **Wishlist** tab: approve episodes, follow downloads, retry the ones not found.
+
+Download status is checked every 10 minutes. When an episode reaches Plex, the playlist is rebuilt and an alert is sent.
+
+> Older seasons are often only released as season packs. Turn on **Allow season packs** for those. The pack uses disk space until it's imported, and then the extra episodes are deleted.
 
 ## Alerts
 
@@ -90,6 +112,7 @@ services:
 ```bash
 pip install -r requirements.txt
 python tests/test_mock.py                     # end-to-end tests against a fake Plex server
+python tests/test_wishlist.py                 # wishlist tests with fake TVmaze + Sonarr
 DATA_DIR=./data PLEX_URL=... PLEX_TOKEN=... flask --app playlistarr.app run -p 8585
 ```
 

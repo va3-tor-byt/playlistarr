@@ -2,48 +2,35 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Playlistarr</title>
+<meta name="theme-color" content="#0b1020">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Playlistarr">
+<link rel="manifest" href="/site.webmanifest">
 <link rel="icon" href="/favicon.ico">
 <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png">
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
-<link rel="manifest" href="/site.webmanifest">
-<meta name="theme-color" content="#0a0f18">
-<link rel="stylesheet" href="/static/app.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/app.css?v=__V__">
 </head>
 <body>
-<header>
-  <div class="brand"><img src="/icons/icon-192.png" alt=""><span>Playlist<b>arr</b></span></div>
-  <nav class="tabs">
-    <button class="tab on" data-view="rules">Rules</button>
-    <button class="tab" data-view="playlists">Playlists</button>
-    <button class="tab" data-view="history">History</button>
-    <button class="tab" data-view="settings">Settings</button>
-  </nav>
-  <div id="status"><span class="dot"></span><span>Connecting…</span></div>
-</header>
-
-<main id="view-rules" class="split">
-  <aside class="panel side">
-    <div class="side-hd"><h3>Rules</h3><button class="btn sm pri" id="newRule">+ New</button></div>
-    <div class="list" id="ruleList"></div>
-  </aside>
-  <section id="ruleEditor"></section>
-</main>
-
-<main id="view-playlists" class="split" hidden>
-  <aside class="panel side">
-    <label class="f">Viewing playlists of<select id="plUser"><option value="">You</option></select></label>
-    <div class="list" id="plList" style="margin-top:12px"></div>
-  </aside>
-  <section id="plEditor"><div class="panel empty">Pick a playlist to view or edit it.</div></section>
-</main>
-
-<main id="view-history" class="single" hidden><section id="historyBox"></section></main>
-<main id="view-settings" class="single" hidden><section id="settingsBox"></section></main>
-
-<div class="modal" id="modal"><div class="box" id="modalBox"></div></div>
+<nav class="side" id="side"></nav>
+<main id="view"></main>
+<nav class="bnav" id="bnav"></nav>
+<div class="scrim" id="scrim"></div>
+<div class="sheet" id="sheet" role="dialog" aria-modal="true"></div>
 <div id="toast"></div>
-<script src="/static/app.js"></script>
+<script src="/static/js/core.js?v=__V__"></script>
+<script src="/static/js/rules.js?v=__V__"></script>
+<script src="/static/js/wishlist.js?v=__V__"></script>
+<script src="/static/js/playlists.js?v=__V__"></script>
+<script src="/static/js/activity.js?v=__V__"></script>
+<script src="/static/js/settings.js?v=__V__"></script>
+<script src="/static/js/main.js?v=__V__"></script>
 </body>
 </html>

@@ -1,0 +1,74 @@
+/* Settings tab: Sonarr, alerts, backup, about & updates */
+'use strict';
+Routes.settings = async () => {
+  $('#view').innerHTML = `<div class="screen"><div class="wrap">
+    <div class="topbar"><div class="title brand-m"><img src="/icons/icon-192.png" alt="">Settings</div></div>
+    <div id="sbody"><div class="loading"><span class="spin"></span></div></div></div></div>`;
+  const r = await api('/api/settings'); const s = r.settings;
+  const up = App.update || {};
+  $('#sbody').innerHTML = `
+  <div class="card"><h3>${ic('download', 20)}Sonarr<span class="r">${App.status.sonarr ? '<span class="tag green">Connected</span>' : '<span class="tag">Not set up</span>'}</span></h3>
+    <p class="hint" style="margin:-4px 0 14px">Used by the Wishlist to download single episodes. Find the API key in Sonarr under <b>Settings → General</b>.</p>
+    <div class="grid2"><div class="field"><label>Sonarr address</label><input class="input" id="s_surl" value="${esc(s.sonarr_url)}" placeholder="http://192.168.1.10:8989" ${s.sonarr_env ? 'disabled' : ''}></div>
+      <div class="field"><label>API key</label><input class="input mono" id="s_skey" type="password" placeholder="${s.sonarr_has_key ? '•••••••• saved (leave blank to keep)' : 'Paste the API key'}" autocomplete="off"></div></div>
+    ${s.sonarr_env ? '<p class="hint">The address comes from the container’s SONARR_URL setting.</p>' : ''}
+    <div class="toolbar" style="margin:14px 0 0"><button class="btn sm" id="s_stest">${ic('link', 16)}Test connection</button><span class="hint" id="s_sres"></span></div>
+    <div class="grid2" style="margin-top:14px"><div class="field"><label>Quality profile for new shows</label><select class="select" id="s_prof"><option value="">${s.sonarr_profile_id ? 'Profile #' + s.sonarr_profile_id : 'Sonarr’s first profile'}</option></select></div>
+      <div class="field"><label>Root folder for new shows</label><select class="select" id="s_root"><option value="${esc(s.sonarr_root)}">${esc(s.sonarr_root || 'Sonarr’s first root folder')}</option></select></div></div>
+    <div class="field" style="margin-top:14px"><label>Tag for shows Playlistarr adds</label><input class="input" id="s_tag" value="${esc(s.sonarr_tag)}" style="max-width:260px"></div>
+    <div class="toolbar" style="margin:16px 0 0"><button class="btn pri" id="s_ssave">${ic('save', 18)}Save Sonarr settings</button></div></div>
+
+  <div class="card"><h3>${ic('bell', 20)}Alerts</h3>
+    <p class="hint" style="margin:-4px 0 14px">Get a message when a scheduled run changes something, episodes need approval, or something fails.</p>
+    <div class="grid2">
+      <div class="field"><label>Discord webhook URL</label><input class="input" id="s_discord" value="${esc(s.discord_url)}" placeholder="https://discord.com/api/webhooks/…"></div>
+      <div class="field"><label>Home Assistant webhook URL</label><input class="input" id="s_ha" value="${esc(s.ha_url)}" placeholder="http://homeassistant.local:8123/api/webhook/playlistarr"></div>
+      <div class="field"><label>Other webhook (JSON POST)</label><input class="input" id="s_hook" value="${esc(s.webhook_url)}" placeholder="https://…"></div>
+      <div class="field"><label>Playlistarr address (for links)</label><input class="input" id="s_base" value="${esc(s.base_url)}" placeholder="http://tower.local:8585"></div>
+      <div class="field"><label>Send alerts</label>${selectHtml('s_on', [['changes', 'When something changes or fails'], ['always', 'After every scheduled run'], ['errors', 'Only on errors'], ['never', 'Never']], s.notify_on)}</div>
+    </div>
+    <div style="margin-top:14px">${sw('s_manual', 'Also for manual “Apply to Plex”', s.notify_manual)}</div>
+    <div class="toolbar" style="margin:16px 0 0"><button class="btn pri" id="s_asave">${ic('save', 18)}Save alerts</button><button class="btn" id="s_test">${ic('send', 18)}Send test</button></div></div>
+
+  <div class="card"><h3>${ic('copy', 20)}Backup</h3><p class="hint" style="margin:-4px 0 14px">Export every rule to a file, or import rules from one. Imports are added next to your existing rules.</p>
+    <div class="toolbar" style="margin:0"><a class="btn" href="/api/rules/export" download>${ic('download', 18)}Export rules</a>
+      <label class="btn">${ic('upload', 18)}Import…<input type="file" id="s_import" accept="application/json,.json" hidden></label></div></div>
+
+  <div class="card"><h3>${ic('info', 20)}About</h3>
+    <div class="kv"><span class="k">Version</span><span class="v">${esc(r.version)} <span class="muted">(${esc(r.build)})</span></span></div>
+    <div class="kv"><span class="k">Updates</span><span class="v">${up.available ? `<span class="tag acc">Update available</span>` : up.error ? '<span class="muted">Couldn’t check</span>' : '<span class="tag green">Up to date</span>'}
+      <button class="btn xs" id="s_upd" style="margin-left:6px">${ic('refresh', 14)}Check</button></span></div>
+    <div class="kv"><span class="k">Plex</span><span class="v mono">${esc(r.plex_url)}</span></div>
+    <div class="kv"><span class="k">Login password</span><span class="v">${r.password ? 'On' : 'Off'}</span></div>
+    <div class="kv"><span class="k">Source</span><span class="v"><a href="https://github.com/va3-tor-byt/playlistarr" target="_blank" rel="noopener" style="color:var(--accent)">GitHub ${ic('ext', 14)}</a></span></div>
+    <p class="hint">Plex address, token and password are set in the Unraid container. To update, use <b>Docker → Check for Updates</b> in Unraid.</p></div>`;
+
+  const sv = () => ({ sonarr_url: $('#s_surl').value.trim(), sonarr_api_key: $('#s_skey').value.trim(), sonarr_tag: $('#s_tag').value.trim() || 'playlistarr',
+    sonarr_profile_id: $('#s_prof').value ? +$('#s_prof').value : s.sonarr_profile_id, sonarr_root: $('#s_root').value });
+  const fillOptions = (res) => {
+    $('#s_prof').innerHTML = res.profiles.map((p) => `<option value="${p.id}" ${p.id === s.sonarr_profile_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+    $('#s_root').innerHTML = res.roots.map((f) => `<option value="${esc(f.path)}" ${f.path === s.sonarr_root ? 'selected' : ''}>${esc(f.path)}${f.free ? ` (${Math.round(f.free / 1e9)} GB free)` : ''}</option>`).join('');
+  };
+  $('#s_stest').onclick = (e) => busy(e.currentTarget, async () => {
+    const res = await api('/api/sonarr/test', { method: 'POST', body: { url: $('#s_surl').value.trim(), key: $('#s_skey').value.trim() } });
+    $('#s_sres').innerHTML = res.ok ? `<span class="ok-t">Connected to Sonarr ${esc(res.version)}</span>` : `<span class="err-t">${esc(res.error)}</span>`;
+    if (res.ok) fillOptions(res);
+  });
+  if (App.status.sonarr) api('/api/sonarr/test', { method: 'POST', body: {} }).then((res) => res.ok && fillOptions(res)).catch(() => {});
+  $('#s_ssave').onclick = (e) => busy(e.currentTarget, async () => {
+    await api('/api/settings', { method: 'PUT', body: sv() }); await loadStatus(); toast('Sonarr settings saved'); Routes.settings(); });
+  const av = () => ({ discord_url: $('#s_discord').value.trim(), ha_url: $('#s_ha').value.trim(), webhook_url: $('#s_hook').value.trim(),
+    base_url: $('#s_base').value.trim(), notify_on: $('#s_on').value, notify_manual: $('#s_manual').checked });
+  $('#s_asave').onclick = (e) => busy(e.currentTarget, async () => { await api('/api/settings', { method: 'PUT', body: av() }); toast('Alerts saved'); });
+  $('#s_test').onclick = (e) => busy(e.currentTarget, async () => {
+    const res = (await api('/api/settings/test', { method: 'POST', body: av() })).results;
+    const bad = res.filter((x) => !x.ok);
+    bad.length ? toast(bad.map((x) => `${x.channel}: ${x.error}`).join(' · '), true) : toast(`Test sent to ${res.map((x) => x.channel.replace('_', ' ')).join(', ')}`);
+  });
+  $('#s_import').onchange = (e) => busy(null, async () => {
+    const f = e.target.files[0]; if (!f) return;
+    const res = await api('/api/rules/import', { method: 'POST', body: JSON.parse(await f.text()) });
+    toast(`Imported ${res.imported} rule${res.imported === 1 ? '' : 's'}`);
+  });
+  $('#s_upd').onclick = (e) => busy(e.currentTarget, async () => { App.update = await api('/api/update?force=1'); updateBanner(); Routes.settings(); });
+};

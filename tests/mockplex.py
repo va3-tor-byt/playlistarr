@@ -75,8 +75,12 @@ class Collection:
     def uploadPoster(self, filepath=None, url=None): self.poster = filepath
 
 
+SHOW_YEARS = {"The Office": 2005, "Bob's Burgers": 2011}
+GUIDS = {"tvdb://73244": "The Office"}
+
+
 class Show:
-    def __init__(self, k, t): self.ratingKey, self.title, self.year, self.thumb = k, t, 2000, None
+    def __init__(self, k, t): self.ratingKey, self.title, self.year, self.thumb = k, t, SHOW_YEARS.get(t, 2000), None
     def episodes(self): return [e for e in EPS if e.grandparentTitle == self.title]
 
 
@@ -87,7 +91,7 @@ class Section:
     def search(self, libtype=None, title=None, maxresults=None, filters=None):
         if libtype == "show":
             names = sorted({e.grandparentTitle for e in self._items})
-            return [Show(1000 + i, n) for i, n in enumerate(names) if title.lower() in n.lower()]
+            return [Show(1000 + i, n) for i, n in enumerate(names) if (title or "").lower() in n.lower()]
         out = [i for i in self._items if i.type == libtype]
         if title:
             out = [i for i in out if title.lower() in i.title.lower()]
@@ -101,6 +105,12 @@ class Section:
             else:
                 out = []
         return out
+
+    def getGuid(self, guid):
+        title = GUIDS.get(guid)
+        if not title or self.type != "show":
+            raise NotFound(guid)
+        return Show(5000 + len(title), title)
 
     def listFilterChoices(self, field, libtype=None):
         if libtype == "show":

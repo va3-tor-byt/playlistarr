@@ -8,6 +8,7 @@ DATA_DIR = os.environ.get("DATA_DIR", "/config")
 RULES_FILE = os.path.join(DATA_DIR, "rules.json")
 SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 HISTORY_FILE = os.path.join(DATA_DIR, "history.json")
+WISHLIST_FILE = os.path.join(DATA_DIR, "wishlist.json")
 POSTER_DIR = os.path.join(DATA_DIR, "posters")
 HISTORY_MAX = 300
 
@@ -43,6 +44,11 @@ RULE_DEFAULTS = {
     "cron": "0 4 * * *",
     "season": {"enabled": False, "start": "11-15", "end": "01-07", "off_action": "delete"},
     "last_run": None,
+    "wishlist_shows": [],            # [{id (tvmaze), title, year, tvdb_id, poster}]
+    "wish_ask": True,                # new matches wait for approval
+    "wish_auto": False,              # send to Sonarr without asking (when ask is off)
+    "wish_after": "keep",            # keep | delete  (after the season)
+    "wish_packs": False,             # season-pack fallback
     "labelled_keys": [],
     "labelled_label": "",
     "meta_dirty": False,
@@ -55,6 +61,11 @@ SETTINGS_DEFAULTS = {
     "notify_on": "changes",          # changes | always | errors | never
     "notify_manual": False,
     "base_url": "",
+    "sonarr_url": "",
+    "sonarr_api_key": "",
+    "sonarr_profile_id": None,
+    "sonarr_root": "",
+    "sonarr_tag": "playlistarr",
 }
 
 
@@ -168,3 +179,17 @@ def load_history():
 def clear_history():
     with _lock:
         _write(HISTORY_FILE, [])
+
+
+# ── Wishlist state: {"rules": {rule_id: {key: item}}, "packs": {pack_key: pack}} ──
+def load_wishlist():
+    with _lock:
+        w = _read(WISHLIST_FILE, {})
+        w.setdefault("rules", {})
+        w.setdefault("packs", {})
+        return w
+
+
+def save_wishlist(w):
+    with _lock:
+        _write(WISHLIST_FILE, w)

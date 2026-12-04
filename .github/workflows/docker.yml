@@ -23,6 +23,7 @@ jobs:
         with: { python-version: "3.12" }
       - run: pip install -r requirements.txt
       - run: python tests/test_mock.py
+      - run: python tests/test_wishlist.py
 
   build:
     needs: test

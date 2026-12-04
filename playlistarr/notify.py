@@ -25,6 +25,15 @@ def should_notify(settings, event):
 
 def _lines(event):
     out = []
+    w = event.get("wishlist") or {}
+    if w.get("pending"):
+        out.append(f"🟡 {w['pending']} episode{'s' if w['pending'] != 1 else ''} waiting for your approval")
+    if w.get("requested"):
+        out.append(f"⬇️ Asked Sonarr for {w['requested']} episode{'s' if w['requested'] != 1 else ''}")
+    if w.get("removed_files"):
+        out.append(f"🧹 Deleted {w['removed_files']} downloaded episode file{'s' if w['removed_files'] != 1 else ''} after the season")
+    for err in w.get("errors") or []:
+        out.append(f"⚠️ {err}")
     for t in event["targets"]:
         if t.get("error"):
             out.append(f"**{t['user']}**: error — {t['error']}")

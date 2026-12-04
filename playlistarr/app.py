@@ -9,10 +9,11 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory
 
-from . import engine, notify, store
+from . import engine, notify, sonarr, store, tvmaze, updates, wishlist
 from .presets import PRESETS
 
-VERSION = os.environ.get("PLAYLISTARR_VERSION", "2.0.0")
+VERSION = updates.APP_VERSION
+BUILD = updates.BUILD
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
@@ -31,7 +32,7 @@ scheduler = BackgroundScheduler()
 # ── Scheduler ──────────────────────────────────────────────────────
 def reschedule():
     for job in scheduler.get_jobs():
-        if job.id != "housekeeping":
+        if job.id not in ("housekeeping", "wishlist"):
             job.remove()
     for r in store.load_rules():
         if r.get("schedule_enabled") and r.get("cron"):
@@ -51,7 +52,7 @@ def next_runs():
 # ── Auth & errors ──────────────────────────────────────────────────
 @app.before_request
 def basic_auth():
-    if not APP_PASSWORD or request.path in ("/site.webmanifest",) or request.path.startswith("/icons/"):
+    if not APP_PASSWORD or request.path in ("/site.webmanifest", "/sw.js") or request.path.startswith("/icons/"):
         return None
     auth = request.authorization
     if auth and auth.password == APP_PASSWORD:
@@ -82,9 +83,30 @@ def need_rule(rule_id):
 
 
 # ── Static & icons ─────────────────────────────────────────────────
+ASSET_V = BUILD if BUILD not in ("dev", "") else str(int(datetime.now().timestamp()))
+
+
 @app.get("/")
 def index():
-    return send_from_directory(STATIC, "index.html")
+    with open(os.path.join(STATIC, "index.html")) as f:
+        html = f.read().replace("__V__", ASSET_V)
+    return Response(html, mimetype="text/html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/sw.js")
+def service_worker():
+    resp = send_from_directory(STATIC, "sw.js", mimetype="application/javascript", max_age=0)
+    resp.headers["Cache-Control"] = "no-cache"
+    resp.headers["Service-Worker-Allowed"] = "/"
+    return resp
+
+
+@app.after_request
+def cache_headers(resp):
+    if request.path.startswith("/static/"):
+        resp.headers["Cache-Control"] = ("public, max-age=31536000, immutable"
+                                         if request.args.get("v") == ASSET_V else "no-cache")
+    return resp
 
 
 @app.get("/favicon.ico")
@@ -108,7 +130,8 @@ def status():
     try:
         p = engine.plex()
         secs = engine.media_sections(p)
-        return jsonify(ok=True, server=p.friendlyName, version=VERSION,
+        return jsonify(ok=True, server=p.friendlyName, version=VERSION, build=BUILD,
+                       sonarr=sonarr.configured(),
                        libraries=[{"title": s.title, "type": s.type} for s in secs])
     except Exception as e:  # noqa: BLE001
         engine.reset_connection()
@@ -143,7 +166,7 @@ EDITABLE = {"name", "playlist_title", "output", "description", "include_episodes
             "libraries", "only_shows", "keywords", "exclude_words", "fields", "months", "month_mode",
             "unwatched_only", "sort", "interleave_every", "limit_mode", "limit_value", "limit_pick",
             "include_owner", "users", "write_label", "extra", "exclude", "schedule_enabled", "cron",
-            "season"}
+            "season", "wishlist_shows", "wish_ask", "wish_auto", "wish_after", "wish_packs"}
 
 
 def clean(b):
@@ -174,7 +197,8 @@ def presets():
 @app.get("/api/rules")
 def list_rules():
     nr = next_runs()
-    return jsonify([{**r, "next_run": nr.get(r["id"]), "in_season": engine.in_season(r)}
+    return jsonify([{**r, "next_run": nr.get(r["id"]), "in_season": engine.in_season(r),
+                     "wish_counts": wishlist.counts(r["id"]) if r.get("wishlist_shows") else None}
                     for r in store.load_rules()])
 
 
@@ -208,6 +232,7 @@ def delete_rule(rule_id):
         except OSError:
             pass
     store.delete_rule(rule_id)
+    wishlist.forget_rule(rule_id)
     reschedule()
     return jsonify(ok=True)
 
@@ -452,15 +477,29 @@ def clear_history():
     return jsonify(ok=True)
 
 
+def public_settings():
+    s = dict(store.load_settings())
+    s["sonarr_has_key"] = bool(s.get("sonarr_api_key") or os.environ.get("SONARR_API_KEY"))
+    s["sonarr_api_key"] = ""
+    s["sonarr_env"] = bool(os.environ.get("SONARR_URL"))
+    if os.environ.get("SONARR_URL"):
+        s["sonarr_url"] = os.environ["SONARR_URL"]
+    return s
+
+
 @app.get("/api/settings")
 def get_settings():
-    return jsonify(settings=store.load_settings(), version=VERSION,
+    return jsonify(settings=public_settings(), version=VERSION, build=BUILD,
                    plex_url=engine.PLEX_URL, password=bool(APP_PASSWORD))
 
 
 @app.put("/api/settings")
 def put_settings():
-    return jsonify(settings=store.save_settings(body()))
+    b = body()
+    if not b.get("sonarr_api_key"):
+        b.pop("sonarr_api_key", None)   # blank = keep the saved key
+    store.save_settings(b)
+    return jsonify(settings=public_settings())
 
 
 @app.post("/api/settings/test")
@@ -477,6 +516,95 @@ def test_alert():
     return jsonify(results=[{"channel": c, "ok": o, "error": e} for c, o, e in res])
 
 
+# ── Sonarr, TVmaze & wishlist ──────────────────────────────────────
+@app.post("/api/sonarr/test")
+def sonarr_test():
+    b = body()
+    url, key = sonarr.config()
+    url = (b.get("url") or url or "").rstrip("/")
+    key = b.get("key") or key
+    try:
+        son = sonarr.Sonarr(url, key)
+        st = son.status()
+        return jsonify(ok=True, version=st.get("version"), profiles=son.profiles(), roots=son.root_folders())
+    except sonarr.SonarrError as e:
+        return jsonify(ok=False, error=str(e))
+
+
+@app.get("/api/tvmaze/search")
+def tvmaze_search():
+    q = request.args.get("q", "").strip()
+    if len(q) < 2:
+        return jsonify([])
+    try:
+        return jsonify(tvmaze.search(q))
+    except Exception as e:  # noqa: BLE001
+        abort(502, f"TVmaze search failed: {e}")
+
+
+@app.get("/api/rules/<rule_id>/wishlist")
+def rule_wishlist(rule_id):
+    need_rule(rule_id)
+    return jsonify(items=wishlist.items_for(rule_id), counts=wishlist.counts(rule_id),
+                   sonarr=sonarr.configured())
+
+
+@app.post("/api/rules/<rule_id>/wishlist/scan")
+def rule_wishlist_scan(rule_id):
+    rule = need_rule(rule_id)
+    summary = wishlist.scan(rule, engine.plex())
+    return jsonify(summary=summary, items=wishlist.items_for(rule_id), counts=wishlist.counts(rule_id),
+                   sonarr=sonarr.configured())
+
+
+@app.post("/api/rules/<rule_id>/wishlist/act")
+def rule_wishlist_act(rule_id):
+    rule = need_rule(rule_id)
+    b = body()
+    if b.get("action") not in ("approve", "get", "retry", "skip", "unskip", "delete_file"):
+        abort(400, "bad action")
+    try:
+        started = wishlist.act(rule, b.get("keys") or [], b["action"])
+    except sonarr.SonarrError as e:
+        abort(502, str(e))
+    return jsonify(started=started, items=wishlist.items_for(rule_id), counts=wishlist.counts(rule_id))
+
+
+@app.get("/api/wishlist")
+def all_wishlist():
+    out = []
+    for r in store.load_rules():
+        if r.get("wishlist_shows"):
+            out.append({"rule_id": r["id"], "rule": r["name"], "playlist": r["playlist_title"],
+                        "items": wishlist.items_for(r["id"]), "counts": wishlist.counts(r["id"])})
+    return jsonify(rules=out, counts=wishlist.counts(), sonarr=sonarr.configured())
+
+
+@app.post("/api/wishlist/refresh")
+def wishlist_refresh():
+    gained = refresh_job()
+    return jsonify(gained=sorted(gained), counts=wishlist.counts())
+
+
+def refresh_job():
+    try:
+        gained = wishlist.refresh(engine.plex())
+    except Exception:  # noqa: BLE001
+        log.exception("wishlist refresh failed")
+        return set()
+    for rid in gained:
+        try:
+            engine.run_rule(rid, trigger="wishlist")
+        except Exception:  # noqa: BLE001
+            log.exception("rebuild after download failed")
+    return gained
+
+
+@app.get("/api/update")
+def update_check():
+    return jsonify(updates.check(force=request.args.get("force") == "1"))
+
+
 # ── Startup ────────────────────────────────────────────────────────
 def start():
     if not store.rules_exist():
@@ -484,10 +612,12 @@ def start():
         store.add_rule(json.loads(json.dumps(christmas["rule"])))
     scheduler.add_job(engine.housekeeping, CronTrigger(hour=3, minute=15), id="housekeeping",
                       replace_existing=True, misfire_grace_time=6 * 3600, coalesce=True)
+    scheduler.add_job(refresh_job, "interval", minutes=10, id="wishlist", replace_existing=True,
+                      coalesce=True, max_instances=1)
     reschedule()
     if not scheduler.running:
         scheduler.start()
-    log.info("Playlistarr %s started — Plex at %s", VERSION, engine.PLEX_URL)
+    log.info("Playlistarr %s (%s) started — Plex at %s", VERSION, BUILD, engine.PLEX_URL)
 
 
 start()

@@ -8,7 +8,7 @@ from datetime import date, datetime, timezone
 
 from plexapi.exceptions import NotFound
 
-from . import notify, store
+from . import notify, store, wishlist
 
 log = logging.getLogger("playlistarr.engine")
 
@@ -202,6 +202,7 @@ def compute_matches(rule, server):
     months = {int(x) for x in rule.get("months", [])}
     month_mode = rule.get("month_mode", "off") if months else "off"
     extra = {ref_key(r) for r in rule.get("extra", [])}
+    wish = {ref_key(r) for r in wishlist.available_refs(rule["id"])} if rule.get("id") else set()
     exclude = {ref_key(r) for r in rule.get("exclude", [])}
     only = {s.lower() for s in rule.get("only_shows", []) if s.strip()}
     libs = set(rule.get("libraries") or [])
@@ -214,7 +215,7 @@ def compute_matches(rule, server):
         libtype = "episode" if section.type == "show" else "movie"
         tag_hits = _tag_hits(section, libtype, rule, kw, ex) if (kw and fields & set(TAG_FIELDS)) else {}
         # Hand-picked items must be found even if their media type is switched off.
-        if not want[libtype] and not any(k[0] == libtype for k in extra):
+        if not want[libtype] and not any(k[0] == libtype for k in extra | wish):
             continue
         for obj in section.search(libtype=libtype):
             k = item_key(obj)
@@ -222,6 +223,8 @@ def compute_matches(rule, server):
             if k in extra:
                 reason = "added"
                 seen_extra.add(k)
+            elif k in wish:
+                reason = "wishlist"
             elif want[libtype]:
                 if only and libtype == "episode" and k[1] not in only:
                     continue
@@ -528,6 +531,18 @@ def run_rule(rule_id, trigger="manual"):
             targets = [(None, "Library")]  # collections are shared, not per user
         results, added_titles, removed_titles = [], [], []
         owner_included = None
+        wish_summary = None
+        if rule.get("wishlist_shows"):
+            try:
+                if seasonal_off and trigger != "manual":
+                    others = [r for r in store.load_rules() if r["id"] != rule_id and in_season(r)]
+                    n = wishlist.after_season(rule, others)
+                    wish_summary = {"removed_files": n}
+                else:
+                    wish_summary = wishlist.scan(rule, plex())
+            except Exception as e:  # noqa: BLE001
+                log.exception("wishlist scan failed")
+                wish_summary = {"errors": [str(e)]}
 
         for uid, name in targets:
             res = {"user": name, "user_id": uid, "action": None, "count": 0,
@@ -568,14 +583,18 @@ def run_rule(rule_id, trigger="manual"):
         event = {"rule": rule["name"], "rule_id": rule_id, "playlist": rule["playlist_title"],
                  "trigger": trigger, "at": started, "ok": ok, "changed": changed,
                  "targets": results, "added_titles": added_titles[:50],
-                 "removed_titles": removed_titles[:50]}
+                 "removed_titles": removed_titles[:50], "wishlist": wish_summary}
+        if wish_summary and (wish_summary.get("requested") or wish_summary.get("removed_files")
+                             or wish_summary.get("new")):
+            event["changed"] = True
         if not targets:
             event.update(ok=False, targets=[{"user": "-", "error": "No users selected",
                                              "action": None, "count": 0, "added": 0, "removed": 0}])
         store.add_history(event)
         alerts = notify.send(store.load_settings(), event)
         event["alerts"] = [{"channel": c, "ok": o, "error": e} for c, o, e in alerts]
-        summary = {"ok": event["ok"], "at": started, "trigger": trigger, "changed": changed,
+        summary = {"ok": event["ok"], "at": started, "trigger": trigger, "changed": event["changed"],
+                   "wishlist": wish_summary,
                    "targets": event["targets"],
                    "count": next((r["count"] for r in results if r.get("user_id") is None), 0)}
         store.update_rule(rule_id, {**changes, "last_run": summary})

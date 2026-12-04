@@ -21,6 +21,8 @@ const store = {
 
 /* ── Icons (stroke, 24px grid) ─────────────────────────── */
 const ICONS = {
+  home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
+  arrowup: '<path d="M12 19V5M5 12l7-7 7 7"/>',
   rules: '<path d="m3 17 2 2 4-4M3 7l2 2 4-4M13 6h8M13 12h8M13 18h8"/>',
   gift: '<rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7M7.5 8a2.5 2.5 0 0 1 0-5C10 3 12 8 12 8s2-5 4.5-5a2.5 2.5 0 0 1 0 5"/>',
   playlist: '<path d="M21 15V6M18.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5ZM12 12H3M16 6H3M12 18H3"/>',
@@ -130,11 +132,11 @@ const notice = (kind, icon, html) => `<div class="notice ${kind}">${ic(icon, 20)
 const App = { status: {}, users: null, usersErr: null, dirty: false, update: null };
 const Routes = {};
 function go(hash) { if (location.hash !== hash) location.hash = hash; else route(); }
-function parseHash() { return (location.hash.replace(/^#\/?/, '') || 'rules').split('/'); }
+function parseHash() { return (location.hash.replace(/^#\/?/, '') || 'home').split('/'); }
 async function route() {
   const [name, ...rest] = parseHash();
-  const fn = Routes[name] || Routes.rules;
-  Nav.mark(name in Routes ? name : 'rules');
+  const fn = Routes[name] || Routes.home;
+  Nav.mark(name in Routes ? name : 'home');
   window.scrollTo(0, 0);
   try { await fn(...rest); } catch (e) { console.error(e); toast(e.message, true); }
 }

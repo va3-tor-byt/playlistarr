@@ -3,33 +3,29 @@
 <h1 align="center">Playlistarr</h1>
 <p align="center">Rule-based Plex playlists and collections, with a friendly web UI.</p>
 
-Playlistarr builds playlists like **"every Christmas episode and movie in my library"** and keeps them up to date. You write a rule with keywords, months and shows, preview what it finds, fix the misses, then apply it to Plex once or on a schedule.
+Tell Playlistarr what you want to watch, e.g. **"Christmas episodes from Bob's Burgers"**. It shows one list: episodes already **in your library**, and the ones it **will grab** through Sonarr, one episode at a time instead of whole seasons. Untick anything you don't want, create the playlist, and it fills in as downloads arrive.
 
-**New in v3: Wishlist.** Add shows you don't own. Playlistarr finds the matching episodes (e.g. the Christmas episode from each season of *Bob's Burgers*) and has **Sonarr download only those episodes**, not 16 seasons. The playlist fills in as they arrive.
+## How it works
+
+1. **Ask** in plain English on the Home screen:
+   - *"Halloween episodes from The Simpsons and Futurama"*
+   - *"Every Thanksgiving episode in my library"*
+   - *"Which shows have great Christmas episodes?"* (suggests real shows, checked against TVmaze)
+2. **Review** one list grouped by show. Each item is marked *In library* or *Will grab*. Tick or untick, rename, add shows, or open **Customize**.
+3. **Create.** The Plex playlist is built from what you have, and Sonarr starts grabbing the rest. Follow progress on the playlist or in **Downloads**.
+4. **Add more** at any time from the playlist page ("also The Office"). New matching episodes that air later wait for your OK, or are grabbed automatically if you prefer.
+
+With an Anthropic API key (Settings → Claude), requests are understood by Claude using a fast, low-cost model. Without one, a built-in parser handles the common "*X episodes from Show A and Show B*" phrasing.
 
 ## Features
 
-- **Wishlist (v3)**: shows can be typed in whether or not they're in your library. Episode lists come from [TVmaze](https://www.tvmaze.com/) (free, no key).
-  - **Ask me first** (approval queue) and/or **Download automatically**.
-  - Sonarr adds missing shows with nothing monitored, no new seasons and a `playlistarr` tag, then monitors and searches only the wanted episodes.
-  - **Season-pack fallback** (optional): if an episode can't be found alone, grab its season, keep the wanted episode, delete the rest.
-  - **After the season**: keep the files, or delete them (they're downloaded again next season).
-  - Status for each episode: needs approval, searching, downloading with progress, waiting for Plex, in library, not found. Mismatched episode numbers are matched by title and air date, and anything unclear is flagged, never guessed.
-- **Phone and desktop**: bottom tabs on phones, a sidebar on wide screens. Install it to your home screen from the browser's *Add to Home Screen*. Phones always load the newest version after an update.
-- **Update notice**: a banner appears when a newer build is on GitHub.
-
-- **TV episodes and movies**: match on title, description, genre, collection or label. For episodes, genre, collection and label come from the show.
-- **Smart matching**: words to never match (no more "Doc Holiday"), plus an air-month filter. Use *AND* for fewer false hits, or *OR* to catch episodes with vague titles.
-- **Preview before applying**: thumbnails, why each item matched, one-click Exclude, + Add for anything the keywords miss, and a list of what will be added or removed before you confirm.
-- **Holiday presets**: Christmas, Halloween, Thanksgiving, Valentine's, New Year's and Easter.
-- **Seasonal mode**: builds the playlist when the season starts and deletes or empties it after the season ends.
-- **Playlists for each Plex user**: Plex Home users and friends each get their own copy, built from their library access and watch history.
-- **Collections**: for movie rules, so they can be pinned to Home.
-- **Ordering and size**: by show, by date, episodes or movies first, a mix (N episodes then a movie), or shuffled. Optional limit by count or total minutes, first-N or random.
-- **Write labels back to Plex**: tag everything a rule matches, e.g. `Christmas`, so Plex smart filters can use it.
-- **Custom poster and description** on the playlist or collection.
-- **Alerts**: Discord, Home Assistant webhook, or any JSON webhook, when a scheduled run changes something or fails.
-- **Run history**, **export and import of rules**, and a **playlist editor** for any user's playlists (reorder, remove, add, rename).
+- **Prompt-first** creation with full manual control under **Customize**: keywords, never-match words, air months, movies, libraries, who gets it, schedule/season, output and order.
+- **One list for owned and missing episodes.** Sonarr adds missing shows with nothing monitored, no new seasons and a `playlistarr` tag, then grabs only the episodes you ticked. Optional **season-pack fallback** keeps the episode you wanted and deletes the rest. **After the season** you can keep the files or have them deleted.
+- **Episode matching** between TVmaze, Sonarr and Plex by number, air date and title. Anything unclear is flagged, never guessed.
+- **Whole-library playlists** too, plus holiday presets (Christmas, Halloween, Thanksgiving, Valentine's, New Year's, Easter) with seasonal auto-removal.
+- **Per-user playlists** for Plex Home users and friends, **collections** for movies, **labels** written back to Plex, custom **poster/description**.
+- **Downloads** tab: everything being grabbed, retries, and run history. **Alerts** to Discord, Home Assistant or any webhook.
+- **Phone and desktop**: bottom tabs on phones, a sidebar on wide screens, installable to your home screen. An **update banner** appears when a new build is out.
 
 ## Install on Unraid
 
@@ -85,19 +81,19 @@ services:
 | `TZ` | Timezone that schedules and seasons use |
 | `APP_PASSWORD` | Optional browser login (any username) |
 | `SONARR_URL`, `SONARR_API_KEY` | Optional; Sonarr can also be set in the app |
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Optional; Claude for plain-English requests (default model `claude-haiku-5-5`) |
 | `LOG_LEVEL` | `INFO` (default) or `DEBUG` |
 
 `/config` holds `rules.json`, `settings.json`, `history.json`, `wishlist.json` and `posters/`.
 
-## Wishlist setup
+## Setup for grabbing episodes
 
 1. **Settings → Sonarr**: enter the Sonarr address (e.g. `http://192.168.1.10:8989`) and API key (Sonarr → Settings → General), then **Test connection**. Pick the quality profile and root folder for shows Playlistarr adds.
-2. Open a rule → **Setup → Wishlist** → **Add show**, and choose how new matches are handled.
-3. **Wishlist** tab: approve episodes, follow downloads, retry the ones not found.
+2. Optional: **Settings → Claude**: paste an Anthropic API key for smarter requests.
 
 Download status is checked every 10 minutes. When an episode reaches Plex, the playlist is rebuilt and an alert is sent.
 
-> Older seasons are often only released as season packs. Turn on **Allow season packs** for those. The pack uses disk space until it's imported, and then the extra episodes are deleted.
+> Older seasons are often only released as season packs. Turn on **Allow season packs** (Customize → New episodes) for those.
 
 ## Alerts
 
@@ -112,7 +108,8 @@ Download status is checked every 10 minutes. When an episode reaches Plex, the p
 ```bash
 pip install -r requirements.txt
 python tests/test_mock.py                     # end-to-end tests against a fake Plex server
-python tests/test_wishlist.py                 # wishlist tests with fake TVmaze + Sonarr
+python tests/test_wishlist.py                 # grabbing episodes with fake TVmaze + Sonarr
+python tests/test_ask.py                      # prompt → review → playlist, with a fake Claude
 DATA_DIR=./data PLEX_URL=... PLEX_TOKEN=... flask --app playlistarr.app run -p 8585
 ```
 

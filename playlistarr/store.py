@@ -44,6 +44,7 @@ RULE_DEFAULTS = {
     "cron": "0 4 * * *",
     "season": {"enabled": False, "start": "11-15", "end": "01-07", "off_action": "delete"},
     "last_run": None,
+    "scope": "library",              # library = search what you own; shows = the named shows (owned or not)
     "wishlist_shows": [],            # [{id (tvmaze), title, year, tvdb_id, poster}]
     "wish_ask": True,                # new matches wait for approval
     "wish_auto": False,              # send to Sonarr without asking (when ask is off)
@@ -66,6 +67,8 @@ SETTINGS_DEFAULTS = {
     "sonarr_profile_id": None,
     "sonarr_root": "",
     "sonarr_tag": "playlistarr",
+    "anthropic_api_key": "",
+    "anthropic_model": "",
 }
 
 

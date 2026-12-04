@@ -78,7 +78,12 @@ def match(rule, ep, kw, ex):
             hit = None
     aired = tvmaze.parse_date(ep.get("airdate"))
     mhit = bool(aired and aired.month in months)
-    ok = (bool(hit) and mhit) if mode == "and" else ((bool(hit) or mhit) if mode == "or" else bool(hit))
+    if not kw and mode == "off":
+        return ("all", "")  # no keywords: every episode of the named shows
+    if not kw and mode != "off":
+        ok = mhit
+    else:
+        ok = (bool(hit) and mhit) if mode == "and" else ((bool(hit) or mhit) if mode == "or" else bool(hit))
     if not ok:
         return None
     if hit:
@@ -122,52 +127,64 @@ def _plex_ref(c):
 
 
 # ── Scanning ───────────────────────────────────────────────────────
-def scan(rule, server):
-    """Look up the rule's wishlist shows on TVmaze, update item states, send auto items to Sonarr."""
+def collect(rule, server):
+    """Matching TVmaze episodes for the rule's shows, each with its Plex copy if there is one."""
     from .engine import word_pattern
     kw = word_pattern(rule.get("keywords", []))
     ex = word_pattern(rule.get("exclude_words", []))
+    out, errors = [], []
+    for show in rule.get("wishlist_shows", []):
+        try:
+            eps = tvmaze.episodes(show["id"])
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{show['title']}: TVmaze lookup failed ({e})")
+            continue
+        try:
+            in_plex = plex_episodes(server, show)
+        except Exception as e:  # noqa: BLE001
+            log.warning("plex lookup for %s failed: %s", show["title"], e)
+            in_plex = []
+        for ep in eps:
+            m = match(rule, ep, kw, ex)
+            if not m:
+                continue
+            d = {"key": f"{show['id']}:{ep['tvmaze_id']}", "show": show["title"], "show_id": show["id"],
+                 "tvdb_id": show.get("tvdb_id"), "poster": show.get("poster"), "season": ep["season"],
+                 "episode": ep["episode"], "title": ep["title"], "airdate": ep["airdate"],
+                 "summary": ep["summary"][:300], "image": ep.get("image"), "reason": m[0], "detail": m[1],
+                 "special": ep["special"]}
+            pc = find_episode(in_plex, d) if in_plex else None
+            d["plex"] = _plex_ref(pc) if pc else None
+            out.append(d)
+    return out, errors
+
+
+def scan(rule, server, approve_new=False):
+    """Update the rule's stored items from TVmaze + Plex, then send queued items to Sonarr."""
     summary = {"new": 0, "pending": 0, "available": 0, "requested": 0, "errors": []}
+    found, summary["errors"] = collect(rule, server)
     with lock:
         w = store.load_wishlist()
         items = w["rules"].setdefault(rule["id"], {})
         seen = set()
-        for show in rule.get("wishlist_shows", []):
-            try:
-                eps = tvmaze.episodes(show["id"])
-            except Exception as e:  # noqa: BLE001
-                summary["errors"].append(f"{show['title']}: TVmaze lookup failed ({e})")
+        for d in found:
+            key = d["key"]
+            seen.add(key)
+            it = items.get(key)
+            if it is None:
+                it = items[key] = {"key": key, "state": None, "fetched": False, "pack_tried": False, "added": now()}
+            plex = d.pop("plex")
+            it.update(d)
+            if plex:
+                if it["state"] != "available":
+                    summary["available"] += 1
+                it.update(state="available", plex=plex, updated=now())
                 continue
-            try:
-                in_plex = plex_episodes(server, show)
-            except Exception as e:  # noqa: BLE001
-                log.warning("plex lookup for %s failed: %s", show["title"], e)
-                in_plex = []
-            for ep in eps:
-                m = match(rule, ep, kw, ex)
-                if not m:
-                    continue
-                key = f"{show['id']}:{ep['tvmaze_id']}"
-                seen.add(key)
-                it = items.get(key)
-                if it is None:
-                    it = items[key] = {"key": key, "state": None, "fetched": False, "pack_tried": False,
-                                       "added": now()}
-                it.update(show=show["title"], show_id=show["id"], tvdb_id=show.get("tvdb_id"),
-                          poster=show.get("poster"), season=ep["season"], episode=ep["episode"],
-                          title=ep["title"], airdate=ep["airdate"], summary=ep["summary"][:300],
-                          image=ep.get("image"), reason=m[0], detail=m[1], special=ep["special"])
-                pc = find_episode(in_plex, it) if in_plex else None
-                if pc:
-                    if it["state"] != "available":
-                        summary["available"] += 1
-                    it.update(state="available", plex=_plex_ref(pc), updated=now())
-                    continue
-                it.pop("plex", None)
-                if it["state"] in (None, "removed", "available"):
-                    summary["new"] += 1 if it["state"] is None else 0
-                    it["state"] = new_state(rule)
-                    it["updated"] = now()
+            it.pop("plex", None)
+            if it["state"] in (None, "removed", "available"):
+                summary["new"] += 1 if it["state"] is None else 0
+                it["state"] = "queued" if approve_new else new_state(rule)
+                it["updated"] = now()
         # Forget matches that no longer apply, unless a download is in flight.
         for key in [k for k in items if k not in seen]:
             if items[key]["state"] not in ACTIVE:
@@ -177,6 +194,23 @@ def scan(rule, server):
         if any(i["state"] == "queued" for i in items.values()) and sonarr_mod.configured():
             summary["requested"] = process_queue(rule["id"])
     return summary
+
+
+def seed(rule_id, found, unchecked):
+    """Store reviewed items for a new rule: checked missing → queued, unchecked → skipped."""
+    with lock:
+        w = store.load_wishlist()
+        items = w["rules"].setdefault(rule_id, {})
+        for d in found:
+            d = dict(d)
+            plex = d.pop("plex", None)
+            it = {"key": d["key"], "fetched": False, "pack_tried": False, "added": now(), "updated": now(), **d}
+            if plex:
+                it.update(state="available", plex=plex)
+            else:
+                it["state"] = "skipped" if d["key"] in unchecked else "queued"
+            items[d["key"]] = it
+        store.save_wishlist(w)
 
 
 def new_state(rule):

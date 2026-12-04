@@ -225,7 +225,7 @@ def compute_matches(rule, server):
                 seen_extra.add(k)
             elif k in wish:
                 reason = "wishlist"
-            elif want[libtype]:
+            elif want[libtype] and not (libtype == "episode" and rule.get("scope") == "shows"):
                 if only and libtype == "episode" and k[1] not in only:
                     continue
                 if rule.get("unwatched_only") and obj.isWatched:

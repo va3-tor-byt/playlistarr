@@ -9,7 +9,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory
 
-from . import engine, notify, sonarr, store, tvmaze, updates, wishlist
+from . import drafts, engine, nlp, notify, sonarr, store, tvmaze, updates, wishlist
 from .presets import PRESETS
 
 VERSION = updates.APP_VERSION
@@ -131,7 +131,7 @@ def status():
         p = engine.plex()
         secs = engine.media_sections(p)
         return jsonify(ok=True, server=p.friendlyName, version=VERSION, build=BUILD,
-                       sonarr=sonarr.configured(),
+                       sonarr=sonarr.configured(), claude=bool(nlp.api_key()),
                        libraries=[{"title": s.title, "type": s.type} for s in secs])
     except Exception as e:  # noqa: BLE001
         engine.reset_connection()
@@ -166,7 +166,7 @@ EDITABLE = {"name", "playlist_title", "output", "description", "include_episodes
             "libraries", "only_shows", "keywords", "exclude_words", "fields", "months", "month_mode",
             "unwatched_only", "sort", "interleave_every", "limit_mode", "limit_value", "limit_pick",
             "include_owner", "users", "write_label", "extra", "exclude", "schedule_enabled", "cron",
-            "season", "wishlist_shows", "wish_ask", "wish_auto", "wish_after", "wish_packs"}
+            "season", "wishlist_shows", "wish_ask", "wish_auto", "wish_after", "wish_packs", "scope"}
 
 
 def clean(b):
@@ -482,6 +482,10 @@ def public_settings():
     s["sonarr_has_key"] = bool(s.get("sonarr_api_key") or os.environ.get("SONARR_API_KEY"))
     s["sonarr_api_key"] = ""
     s["sonarr_env"] = bool(os.environ.get("SONARR_URL"))
+    s["anthropic_has_key"] = bool(s.get("anthropic_api_key") or os.environ.get("ANTHROPIC_API_KEY"))
+    s["anthropic_env"] = bool(os.environ.get("ANTHROPIC_API_KEY"))
+    s["anthropic_api_key"] = ""
+    s["anthropic_default_model"] = nlp.DEFAULT_MODEL
     if os.environ.get("SONARR_URL"):
         s["sonarr_url"] = os.environ["SONARR_URL"]
     return s
@@ -496,8 +500,11 @@ def get_settings():
 @app.put("/api/settings")
 def put_settings():
     b = body()
-    if not b.get("sonarr_api_key"):
-        b.pop("sonarr_api_key", None)   # blank = keep the saved key
+    for k in ("sonarr_api_key", "anthropic_api_key"):
+        if not b.get(k):
+            b.pop(k, None)   # blank = keep the saved key
+        elif b[k] == "__clear__":
+            b[k] = ""
     store.save_settings(b)
     return jsonify(settings=public_settings())
 
@@ -514,6 +521,117 @@ def test_alert():
     if not res:
         abort(400, "No alert URLs set")
     return jsonify(results=[{"channel": c, "ok": o, "error": e} for c, o, e in res])
+
+
+# ── Ask (natural language) & drafts ────────────────────────────────
+def _verify_suggestions(plan, draft, server):
+    out = []
+    for sug in (plan.get("suggested_shows") or [])[:6]:
+        r = nlp.resolve_show(sug.get("title", ""))
+        m = r.get("match")
+        if not m:
+            continue
+        tmp = {**draft, "wishlist_shows": [{"id": m["id"], "title": m["title"], "year": m.get("year"),
+                                            "tvdb_id": m.get("tvdb_id"), "poster": m.get("poster")}]}
+        try:
+            found, _ = wishlist.collect(tmp, server)
+        except Exception:  # noqa: BLE001
+            found = []
+        if found:
+            out.append({"show": m, "why": sug.get("why", ""), "matches": len(found),
+                        "in_library": sum(1 for f in found if f.get("plex")),
+                        "examples": [f["title"] for f in found[:3]]})
+    return out
+
+
+@app.post("/api/ask")
+def ask():
+    b = body()
+    prompt = (b.get("prompt") or "").strip()
+    if not prompt:
+        abort(400, "Type what you'd like to watch")
+    server = engine.plex()
+    base = store.get_rule(b["rule_id"]) if b.get("rule_id") else None
+    try:
+        titles = drafts.library_titles(server)
+    except Exception:  # noqa: BLE001
+        titles = []
+    plan, source, err = nlp.interpret(prompt, titles, base)
+    draft, resolved = drafts.build_draft(plan, base)
+    if base:
+        items, errors = drafts.new_items_for(base, draft, server)
+    else:
+        items, errors = drafts.preview(draft, server)
+    suggestions = _verify_suggestions(plan, draft, server) if plan.get("intent") == "question" else []
+    return jsonify(intent=plan.get("intent", "playlist"), answer=plan.get("answer", ""), source=source,
+                   claude_error=err, usage=plan.get("_usage"), draft=draft, items=items,
+                   summary=drafts.summarize(items), resolved=resolved, errors=errors, suggestions=suggestions,
+                   sonarr=sonarr.configured())
+
+
+@app.post("/api/draft/preview")
+def draft_preview():
+    b = body()
+    draft = b.get("draft") or {}
+    server = engine.plex()
+    if b.get("rule_id"):
+        rule = need_rule(b["rule_id"])
+        items, errors = drafts.new_items_for(rule, draft, server)
+    else:
+        items, errors = drafts.preview(draft, server)
+    return jsonify(items=items, summary=drafts.summarize(items), errors=errors, sonarr=sonarr.configured())
+
+
+@app.post("/api/draft/preset")
+def draft_preset():
+    plan = drafts.preset_plan(body().get("preset"))
+    if not plan:
+        abort(404, "Unknown preset")
+    draft, _ = drafts.build_draft(plan)
+    items, errors = drafts.preview(draft, engine.plex())
+    return jsonify(intent="playlist", answer=plan["answer"], source="preset", draft=draft, items=items,
+                   summary=drafts.summarize(items), resolved=[], errors=errors, suggestions=[],
+                   sonarr=sonarr.configured())
+
+
+@app.post("/api/drafts/create")
+def draft_create():
+    b = body()
+    draft = {k: v for k, v in (b.get("draft") or {}).items() if k in EDITABLE}
+    if not (draft.get("playlist_title") or "").strip():
+        abort(400, "Give the playlist a name")
+    draft["name"] = draft.get("name") or draft["playlist_title"]
+    clean(draft)  # validates cron / season / title
+    rule, event = drafts.create(draft, b.get("unchecked") or [])
+    reschedule()
+    return jsonify(rule=rule, event=event), 201
+
+
+@app.get("/api/rules/<rule_id>/items")
+def rule_items(rule_id):
+    rule = need_rule(rule_id)
+    items = drafts.rule_items(rule, engine.plex())
+    return jsonify(items=items, summary=drafts.summarize(items), sonarr=sonarr.configured())
+
+
+@app.post("/api/rules/<rule_id>/items/toggle")
+def rule_item_toggle(rule_id):
+    rule = need_rule(rule_id)
+    b = body()
+    try:
+        drafts.toggle(rule, b.get("kind"), str(b.get("key")), bool(b.get("on")))
+    except sonarr.SonarrError as e:
+        abort(502, str(e))
+    items = drafts.rule_items(store.get_rule(rule_id), engine.plex())
+    return jsonify(items=items, summary=drafts.summarize(items))
+
+
+@app.post("/api/rules/<rule_id>/merge")
+def rule_merge(rule_id):
+    rule = need_rule(rule_id)
+    b = body()
+    event = drafts.merge(rule, b.get("draft") or {}, b.get("unchecked") or [])
+    return jsonify(event=event, rule=store.get_rule(rule_id))
 
 
 # ── Sonarr, TVmaze & wishlist ──────────────────────────────────────

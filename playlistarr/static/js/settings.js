@@ -7,8 +7,17 @@ Routes.settings = async () => {
   const r = await api('/api/settings'); const s = r.settings;
   const up = App.update || {};
   $('#sbody').innerHTML = `
+  <div class="card"><h3>${ic('sparkles', 20)}Claude<span class="r">${s.anthropic_has_key ? '<span class="tag green">On</span>' : '<span class="tag">Basic mode</span>'}</span></h3>
+    <p class="hint" style="margin:-4px 0 14px">Understands requests like “Christmas episodes from Bob’s Burgers” and answers “which shows have…?” questions.
+      Without a key, a simpler built-in parser is used. Get a key at <a href="https://console.anthropic.com" target="_blank" rel="noopener" style="color:var(--accent)">console.anthropic.com</a>.</p>
+    <div class="grid2"><div class="field"><label>Anthropic API key</label><input class="input mono" id="s_akey" type="password" autocomplete="off"
+        placeholder="${s.anthropic_env ? 'Set in the container' : s.anthropic_has_key ? '•••••••• saved (leave blank to keep)' : 'sk-ant-…'}" ${s.anthropic_env ? 'disabled' : ''}></div>
+      <div class="field"><label>Model</label><input class="input mono" id="s_amodel" value="${esc(s.anthropic_model)}" placeholder="${esc(s.anthropic_default_model)} (fast, low cost)"></div></div>
+    <div class="toolbar" style="margin:14px 0 0"><button class="btn pri" id="s_asv">${ic('save', 18)}Save</button>
+      ${s.anthropic_has_key && !s.anthropic_env ? `<button class="btn ghost danger" id="s_aclr">Remove key</button>` : ''}</div></div>
+
   <div class="card"><h3>${ic('download', 20)}Sonarr<span class="r">${App.status.sonarr ? '<span class="tag green">Connected</span>' : '<span class="tag">Not set up</span>'}</span></h3>
-    <p class="hint" style="margin:-4px 0 14px">Used by the Wishlist to download single episodes. Find the API key in Sonarr under <b>Settings → General</b>.</p>
+    <p class="hint" style="margin:-4px 0 14px">Grabs the episodes you ask for that aren’t in your library, one episode at a time. Find the API key in Sonarr under <b>Settings → General</b>.</p>
     <div class="grid2"><div class="field"><label>Sonarr address</label><input class="input" id="s_surl" value="${esc(s.sonarr_url)}" placeholder="http://192.168.1.10:8989" ${s.sonarr_env ? 'disabled' : ''}></div>
       <div class="field"><label>API key</label><input class="input mono" id="s_skey" type="password" placeholder="${s.sonarr_has_key ? '•••••••• saved (leave blank to keep)' : 'Paste the API key'}" autocomplete="off"></div></div>
     ${s.sonarr_env ? '<p class="hint">The address comes from the container’s SONARR_URL setting.</p>' : ''}
@@ -43,6 +52,11 @@ Routes.settings = async () => {
     <div class="kv"><span class="k">Source</span><span class="v"><a href="https://github.com/va3-tor-byt/playlistarr" target="_blank" rel="noopener" style="color:var(--accent)">GitHub ${ic('ext', 14)}</a></span></div>
     <p class="hint">Plex address, token and password are set in the Unraid container. To update, use <b>Docker → Check for Updates</b> in Unraid.</p></div>`;
 
+  $('#s_asv').onclick = (e) => busy(e.currentTarget, async () => {
+    await api('/api/settings', { method: 'PUT', body: { anthropic_api_key: $('#s_akey').value.trim(), anthropic_model: $('#s_amodel').value.trim() } });
+    await loadStatus(); toast('Saved'); Routes.settings(); });
+  $('#s_aclr')?.addEventListener('click', (e) => busy(e.currentTarget, async () => {
+    await api('/api/settings', { method: 'PUT', body: { anthropic_api_key: '__clear__' } }); await loadStatus(); Routes.settings(); }));
   const sv = () => ({ sonarr_url: $('#s_surl').value.trim(), sonarr_api_key: $('#s_skey').value.trim(), sonarr_tag: $('#s_tag').value.trim() || 'playlistarr',
     sonarr_profile_id: $('#s_prof').value ? +$('#s_prof').value : s.sonarr_profile_id, sonarr_root: $('#s_root').value });
   const fillOptions = (res) => {
